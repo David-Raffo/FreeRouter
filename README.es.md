@@ -287,6 +287,29 @@ llevaba el máximo aunque su ventaja fuese imperceptible.
 Las capacidades exigidas no salen solo de la API key: si la petición trae una imagen o
 define herramientas, se exigen igualmente aunque la key no las declarara.
 
+### Decidir bien con datos incompletos
+
+La puntuación de arriba se ajusta con cuatro correcciones:
+
+- **Fiabilidad.** Cada modelo lleva una media móvil de su tasa de éxito, y la puntuación
+  se multiplica por su cuadrado. Un modelo que falla 1 de cada 3 veces nunca llegaba a
+  la cuarentena (el contador de fallos seguidos se reinicia con cada acierto) y seguía
+  saliendo primero; ahora con un 70 % de éxito conserva la mitad de su puntuación. Los
+  429 no cuentan: son cuota, no avería.
+- **Valor de partida por proveedor.** Un modelo sin medir ya no se queda en la mitad de
+  la escala de velocidad: hereda la mediana de los modelos medidos de su proveedor. Un
+  modelo nuevo de Groq se supone rápido y uno `:free` de OpenRouter, lento, sin gastar un
+  sondeo.
+- **Las medidas caducan.** Una medida pierde la mitad de su peso cada 24 horas y se va
+  acercando al valor típico del proveedor. Los tiers gratuitos cambian según la hora y el
+  día, y una cifra de hace una semana no debe pesar como una de hace cinco minutos. La
+  exploración (un 5 % de las peticiones) prueba también los modelos con medidas de más de
+  un día, no solo los que nunca se midieron, y nunca uno que acaba de fallar.
+- **Arranque según el tamaño del prompt.** El TTFT crece con la entrada. Con prompts de
+  más de 2.000 tokens se aprende aparte cuántos milisegundos tarda cada modelo por cada
+  mil tokens de entrada, y la puntuación usa el TTFT previsto para *esa* petición: un
+  prompt largo va a quien lo procesa rápido, no a quien arranca rápido con prompts cortos.
+
 ## Cuotas
 
 Es la razón de ser del proyecto. Un modelo sin cuota **no entra en la selección**, así
@@ -592,6 +615,19 @@ Aprendido con tráfico real, no en teoría:
   práctica no lo es (OpenCode devolvía 400 con «Upstream request failed: Model is
   unavailable», que es un problema suyo disfrazado). Si todos los candidatos coinciden en
   rechazarla, entonces sí se devuelve 400 con el motivo, en vez de un 502 genérico.
+- **Un proveedor colgado no te tiene esperando.** Además del tope total de 2 minutos,
+  cada modelo tiene un plazo para el primer token: cuatro veces su TTFT habitual, entre 8
+  y 25 s (25 s si aún no se ha medido). Si no arranca en ese tiempo, se pasa al siguiente.
+- **Petición de respaldo en paralelo.** Si el primer candidato tarda más de 2,5 veces su
+  TTFT habitual (entre 1,5 y 8 s; 6 s si no se ha medido), se lanza la misma petición al
+  siguiente candidato y gana el primero que suelte un token; el otro se cancela y no
+  cuenta como fallo. Solo se hace hacia proveedores **sin tope diario** (NVIDIA, Kilo,
+  Cloudflare…), para no quemar cuota escasa en una petición que se va a tirar.
+- **La cuota se vuelve a mirar en cada intento.** Tras un 429 de un proveedor con cuota de
+  cuenta (Kilo, LLM7, OpenRouter…) el resto de sus modelos se salta en esa misma
+  petición, en vez de intentarlos y gastar otra petición en el mismo error.
+- **Un proveedor caído no se repite.** Un error de red, o dos errores de servidor del
+  mismo proveedor en una petición, lo sacan del resto de esa cadena.
 - **Un proveedor que no admite streaming** no se lleva un fallo por ello. Medir el TTFT
   es un extra nuestro (ver [Medir el TTFT siempre](#medir-el-ttft-siempre)): si lo
   rechaza, se reintenta el mismo modelo sin trocear y queda apuntado para no volver a
@@ -736,8 +772,8 @@ control.
 
 Al arrancar, FreeRouter mide **todos** los modelos con el mismo prompt (una respuesta de
 unas cien palabras) leído en streaming, y guarda TTFT y tok/s. Sin esa medición inicial
-el router ordenaría casi solo por calidad durante un buen rato, porque un modelo sin
-datos se queda en la mitad de la escala de velocidad: ni ventaja ni castigo.
+el router ordenaría casi solo por calidad durante un buen rato: un modelo sin datos solo
+tiene la velocidad típica de su proveedor, y si el proveedor es nuevo, ni eso.
 
 Se dispara sola en dos momentos: al arrancar y **al conectar un proveedor**. Lo segundo
 importa más de lo que parece: el sondeo periódico mide un modelo cada dos minutos, así
@@ -797,7 +833,24 @@ reservan antes de cada sondeo) y convertía al proveedor con más modelos en el 
 botella de todo: en una instalación nueva, NVIDIA trae 68 modelos y tardaba 393 s
 mientras el resto acababa en 90 s y cuatro ranuras se quedaban libres.
 
-**Plazo para el primer token.** Aparte del tope total de 2 minutos hay uno de 25 s para
+**Tope diario de peticiones automáticas.** Sondeos, calibración y revalidaciones de
+clave nunca pueden comerse la cuota que necesitas para trabajar. Cada proveedor tiene un
+tope diario de peticiones automáticas: el 15 % de su cuota diaria (mínimo 2), 150 si no
+tiene tope diario, o el que fije el catálogo con `autoBudget` en los que miden en tokens,
+neuronas o asignaciones semanales (Kilo 60, Cloudflare 40, Runcrate y Gonka 10). Al
+llegar al tope se deja de sondear ese proveedor hasta el día siguiente (UTC), también si
+pides una recalibración. El panel enseña en cada proveedor cuántas lleva hoy, por ejemplo
+`3/7 automáticas hoy`. Además, un sondeo que recibe un 429 ahora respeta el castigo como
+cualquier petición: antes se reintentaba cada minuto, y en OpenRouter cada reintento
+gastaba una de las 50 peticiones diarias.
+
+**Los que faltan por medir van primero.** Un modelo que se usaba con respuestas cortas
+tenía TTFT pero no tok/s, y como acababa de responder bien no volvía a sondearse en
+horas (en OpenRouter, días). Se quedaba «sin medir» indefinidamente. Ahora cualquier
+modelo al que le falte una de las dos medidas se sondea en el siguiente barrido, por
+orden de calidad y dentro del tope diario.
+
+**Plazo para el primer token.** Aparte del tope total de 2 minutos hay uno de 15 s para
 que el modelo *arranque*. Un modelo que no emite nada en ese tiempo no va a elegirse
 jamás (la puntuación de velocidad ya da cero a partir de 10 s de TTFT), así que esperarle
 dos minutos solo servía para apuntar lo que ya se sabía: cuatro modelos muertos de NVIDIA

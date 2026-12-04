@@ -45,6 +45,8 @@ const FAILURES_TO_RETIRE = 8;
 const DEAD_KINDS = new Set<ErrorKind>(['timeout', 'no_output']);
 const FAILURES_TO_RETIRE_DEAD = 3;
 const BASE_QUARANTINE_MS = 30_000;
+const SUCCESS_ALPHA = 0.2;
+export const SHORT_PROMPT_TOKENS = 2000;
 const MAX_QUARANTINE_MS = 15 * 60_000;
 
 export interface HealthState {
@@ -58,6 +60,8 @@ export interface HealthState {
   consecutiveFailures: number;
   quarantinedUntil: string | null;
   samples: number;
+  successRate: number | null;
+  prefillMsPerKtok: number | null;
 }
 
 const EMPTY = (providerId: ProviderId, modelId: string): HealthState => ({
@@ -71,6 +75,8 @@ const EMPTY = (providerId: ProviderId, modelId: string): HealthState => ({
   consecutiveFailures: 0,
   quarantinedUntil: null,
   samples: 0,
+  successRate: null,
+  prefillMsPerKtok: null,
 });
 
 export function healthOf(providerId: ProviderId, modelId: string): HealthState {
@@ -97,14 +103,16 @@ function rowToHealth(row: Record<string, unknown>): HealthState {
     consecutiveFailures: (row.consecutive_failures as number) ?? 0,
     quarantinedUntil: (row.quarantined_until as string | null) ?? null,
     samples: (row.samples as number) ?? 0,
+    successRate: (row.success_ewma as number | null) ?? null,
+    prefillMsPerKtok: (row.prefill_ms_per_ktok as number | null) ?? null,
   };
 }
 
 function upsert(state: HealthState): void {
   getDb()
     .prepare(
-      `INSERT INTO health (provider_id, model_id, ttft_ewma_ms, tps_ewma, last_ok_at, last_error_at, last_error, consecutive_failures, quarantined_until, samples)
-       VALUES (@providerId, @modelId, @ttftMs, @tps, @lastOkAt, @lastErrorAt, @lastError, @consecutiveFailures, @quarantinedUntil, @samples)
+      `INSERT INTO health (provider_id, model_id, ttft_ewma_ms, tps_ewma, last_ok_at, last_error_at, last_error, consecutive_failures, quarantined_until, samples, success_ewma, prefill_ms_per_ktok)
+       VALUES (@providerId, @modelId, @ttftMs, @tps, @lastOkAt, @lastErrorAt, @lastError, @consecutiveFailures, @quarantinedUntil, @samples, @successRate, @prefillMsPerKtok)
        ON CONFLICT(provider_id, model_id) DO UPDATE SET
          ttft_ewma_ms = excluded.ttft_ewma_ms,
          tps_ewma = excluded.tps_ewma,
@@ -113,13 +121,15 @@ function upsert(state: HealthState): void {
          last_error = excluded.last_error,
          consecutive_failures = excluded.consecutive_failures,
          quarantined_until = excluded.quarantined_until,
-         samples = excluded.samples`,
+         samples = excluded.samples,
+         success_ewma = excluded.success_ewma,
+         prefill_ms_per_ktok = excluded.prefill_ms_per_ktok`,
     )
     .run(state);
 }
 
-function ewma(previous: number | null, sample: number): number {
-  return previous === null ? sample : previous * (1 - ALPHA) + sample * ALPHA;
+function ewma(previous: number | null, sample: number, alpha = ALPHA): number {
+  return previous === null ? sample : previous * (1 - alpha) + sample * alpha;
 }
 
 /**
@@ -135,11 +145,25 @@ export function recordSuccess(
   modelId: string,
   ttftMs: number | null,
   tps: number | null,
+  promptTokens: number | null = null,
 ): void {
   const current = healthOf(providerId, modelId);
+  const long = ttftMs !== null && promptTokens !== null && promptTokens >= SHORT_PROMPT_TOKENS;
+  let nextTtft = current.ttftMs;
+  let nextPrefill = current.prefillMsPerKtok;
+  if (ttftMs !== null) {
+    if (long && current.ttftMs !== null) {
+      const perK = Math.max(0, (ttftMs - current.ttftMs) / (promptTokens! / 1000));
+      nextPrefill = ewma(current.prefillMsPerKtok, perK);
+    } else {
+      nextTtft = ewma(current.ttftMs, ttftMs);
+    }
+  }
   upsert({
     ...current,
-    ttftMs: ttftMs === null ? current.ttftMs : ewma(current.ttftMs, ttftMs),
+    ttftMs: nextTtft,
+    prefillMsPerKtok: nextPrefill,
+    successRate: ewma(current.successRate ?? 1, 1, SUCCESS_ALPHA),
     tps: tps === null ? current.tps : ewma(current.tps, tps),
     lastOkAt: new Date().toISOString(),
     consecutiveFailures: 0,
@@ -179,6 +203,7 @@ export function recordFailure(providerId: ProviderId, modelId: string, kind: Err
     lastError: `${kind}: ${message}`.slice(0, 300),
     consecutiveFailures: failures,
     quarantinedUntil,
+    successRate: countsAsBroken ? ewma(current.successRate ?? 1, 0, SUCCESS_ALPHA) : current.successRate,
   });
 
   if (countsAsBroken && failures >= (dead ? FAILURES_TO_RETIRE_DEAD : FAILURES_TO_RETIRE)) {

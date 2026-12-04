@@ -9,14 +9,16 @@ import { getProvider, modelHasCapability } from '../providers/registry.js';
 import type { Capability } from '../providers/types.js';
 import { allHealth, isQuarantined, type HealthState } from './health.js';
 import { checkQuota } from './quota.js';
-import { scoreCandidates, type Candidate, type ScoredCandidate } from './score.js';
+import { scoreCandidates, type Candidate, type ScoredCandidate, type SpeedPrior } from './score.js';
 import { listModels, type Profile, type StoredModel } from '../store.js';
 import type { TokenEstimate } from './tokens.js';
 
 /** Cuántos modelos se intentan como máximo antes de rendirse. */
-const MAX_ATTEMPTS = 4;
+export const MAX_ATTEMPTS = 4;
+const CHAIN_LENGTH = 10;
+const STALE_FOR_EXPLORATION_MS = 24 * 60 * 60_000;
 /** Probabilidad de probar un candidato sin medidas recientes en vez del mejor. */
-const EXPLORATION_RATE = 0.05;
+export const exploration = { rate: 0.05 };
 
 export interface RouteInput {
   profile: Profile;
@@ -39,6 +41,7 @@ export interface RouteResult {
   rejected: Rejection[];
   /** Capacidades realmente exigidas (las de la key más las deducidas de la petición). */
   required: Capability[];
+  eligible: number;
 }
 
 /**
@@ -56,7 +59,9 @@ export function requiredCapabilities(input: RouteInput): Capability[] {
 
 export function route(input: RouteInput, models: StoredModel[] = listModels()): RouteResult {
   const required = requiredCapabilities(input);
-  const healthByKey = new Map(allHealth().map((state) => [`${state.providerId}:${state.modelId}`, state]));
+  const everyHealth = allHealth();
+  const healthByKey = new Map(everyHealth.map((state) => [`${state.providerId}:${state.modelId}`, state]));
+  const priors = providerPriors(everyHealth);
 
   const candidates: Candidate[] = [];
   const rejected: Rejection[] = [];
@@ -70,11 +75,12 @@ export function route(input: RouteInput, models: StoredModel[] = listModels()): 
     candidates.push({
       model,
       health: healthByKey.get(`${model.providerId}:${model.id}`) ?? emptyHealth(model),
+      prior: priors.get(model.providerId),
     });
   }
 
-  const scored = scoreCandidates(candidates, input.profile);
-  return { chain: buildChain(scored), rejected, required };
+  const scored = scoreCandidates(candidates, input.profile, { promptTokens: input.estimate.prompt });
+  return { chain: buildChain(scored), rejected, required, eligible: scored.length };
 }
 
 function rejectionFor(
@@ -121,7 +127,7 @@ function buildChain(scored: ScoredCandidate[]): ScoredCandidate[] {
       return rankA !== rankB ? rankA - rankB : b.score - a.score;
     });
 
-  return [primary, ...rest].slice(0, MAX_ATTEMPTS);
+  return [primary, ...rest].slice(0, CHAIN_LENGTH);
 }
 
 /**
@@ -131,10 +137,41 @@ function buildChain(scored: ScoredCandidate[]): ScoredCandidate[] {
  */
 function pickPrimary(scored: ScoredCandidate[]): ScoredCandidate {
   const best = scored[0]!;
-  if (scored.length < 2 || Math.random() >= EXPLORATION_RATE) return best;
-  const unmeasured = scored.filter((candidate) => candidate.health.samples === 0);
+  if (scored.length < 2 || Math.random() >= exploration.rate) return best;
+  const now = Date.now();
+  const unmeasured = scored.filter((candidate) => {
+    const { health } = candidate;
+    if (health.consecutiveFailures > 0) return false;
+    if (health.samples === 0) return true;
+    return health.lastOkAt !== null && now - Date.parse(health.lastOkAt) > STALE_FOR_EXPLORATION_MS;
+  });
   if (unmeasured.length === 0) return best;
   return unmeasured[Math.floor(Math.random() * unmeasured.length)]!;
+}
+
+export function providerPriors(states: HealthState[]): Map<string, SpeedPrior> {
+  const grouped = new Map<string, HealthState[]>();
+  for (const state of states) {
+    const list = grouped.get(state.providerId) ?? [];
+    list.push(state);
+    grouped.set(state.providerId, list);
+  }
+  const priors = new Map<string, SpeedPrior>();
+  for (const [providerId, list] of grouped) {
+    priors.set(providerId, {
+      ttftMs: median(list.map((state) => state.ttftMs)),
+      tps: median(list.map((state) => state.tps)),
+      prefillMsPerKtok: median(list.map((state) => state.prefillMsPerKtok)),
+    });
+  }
+  return priors;
+}
+
+function median(values: Array<number | null>): number | null {
+  const known = values.filter((value): value is number => value !== null).sort((a, b) => a - b);
+  if (known.length === 0) return null;
+  const middle = Math.floor(known.length / 2);
+  return known.length % 2 === 1 ? known[middle]! : (known[middle - 1]! + known[middle]!) / 2;
 }
 
 function emptyHealth(model: StoredModel): HealthState {
@@ -149,6 +186,8 @@ function emptyHealth(model: StoredModel): HealthState {
     consecutiveFailures: 0,
     quarantinedUntil: null,
     samples: 0,
+    successRate: null,
+    prefillMsPerKtok: null,
   };
 }
 

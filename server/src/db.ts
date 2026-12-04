@@ -122,6 +122,13 @@ function migrate(database: DB): void {
 
     CREATE INDEX IF NOT EXISTS idx_request_log_ts ON request_log(ts DESC);
 
+    CREATE TABLE IF NOT EXISTS auto_usage (
+      provider_id TEXT NOT NULL,
+      day         TEXT NOT NULL,
+      requests    INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (provider_id, day)
+    );
+
     CREATE TABLE IF NOT EXISTS settings (
       key   TEXT PRIMARY KEY,
       value TEXT NOT NULL
@@ -145,6 +152,8 @@ function migrate(database: DB): void {
   // 1 si esta API key quiere recibir el razonamiento del modelo. Por defecto no: en un
   // chatbot el «thinking» acaba en la cara del usuario final.
   addColumnIfMissing(database, 'api_keys', 'include_reasoning', 'INTEGER');
+  addColumnIfMissing(database, 'health', 'success_ewma', 'REAL');
+  addColumnIfMissing(database, 'health', 'prefill_ms_per_ktok', 'REAL');
 }
 
 /** ALTER idempotente: SQLite no tiene `ADD COLUMN IF NOT EXISTS`. */

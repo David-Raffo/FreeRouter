@@ -35,7 +35,8 @@ import {
   resetSpeedMetrics,
   stalenessMs,
 } from './health.js';
-import { checkQuota, effectiveLimits, quotaStatus, reserve, settle } from './quota.js';
+import { applySnapshot, checkQuota, effectiveLimits, penalize, quotaStatus, reserve, settle } from './quota.js';
+import { canSpendAutomatic, spendAutomatic } from './budget.js';
 
 /**
  * Cada cuánto se vuelve a medir un modelo que nadie está usando.
@@ -68,7 +69,7 @@ const PROBE_BUDGET_SHARE = 0.05;
 /** No se sondea un proveedor al que le quede menos de este porcentaje de cuota diaria. */
 const MIN_DAILY_HEADROOM = 0.2;
 /** Techo de generación del sondeo. */
-const PROBE_MAX_TOKENS = 200;
+const PROBE_MAX_TOKENS = 120;
 /**
  * Tope total del sondeo. Generoso a propósito: un modelo grande servido gratis puede
  * tardar de verdad más de un minuto en escribir 200 tokens, y descartarlo por lento
@@ -87,11 +88,11 @@ const PROBE_TIMEOUT_MS = 120_000;
  * En cuanto llega el primer token este plazo se cancela y manda el tope total, para no
  * cortar a un modelo lento pero sano mientras escribe.
  */
-const PROBE_FIRST_TOKEN_MS = 25_000;
+const PROBE_FIRST_TOKEN_MS = 15_000;
 /** Coste estimado de un sondeo, para reservar cuota antes de lanzarlo. */
 const PROBE_TOKENS = PROBE_MAX_TOKENS + 40;
 /** Pausa entre mediciones consecutivas de un mismo proveedor. */
-const WARMUP_GAP_MS = 800;
+const WARMUP_GAP_MS = 300;
 /** Máximo que la calibración espera a que se libere cuota antes de rendirse. */
 const MAX_QUOTA_WAIT_MS = 75_000;
 /**
@@ -171,12 +172,14 @@ export interface MeasurementDetail {
 export async function measureModel(
   model: StoredModel,
   options: { firstTokenMs?: number } = {},
-): Promise<Measurement | { error: string; kind: string }> {
+): Promise<Measurement | { error: string; kind: string; retryAfterMs?: number | null }> {
   const firstTokenDeadline = options.firstTokenMs ?? PROBE_FIRST_TOKEN_MS;
   const provider = getProvider(model.providerId);
   const secret = provider ? getProviderKeySecret(model.providerId) : null;
   if (!provider || secret === null) return { error: 'Sin clave activa', kind: 'auth' };
 
+  if (!canSpendAutomatic(model.providerId)) return { error: 'Sin presupuesto de sondeo hoy', kind: 'budget' };
+  spendAutomatic(model.providerId);
   reserve(model.providerId, model.id, PROBE_TOKENS);
 
   // Dos relojes: uno corto para el primer token y el tope total para el resto. El corto
@@ -202,13 +205,14 @@ export async function measureModel(
     },
     { timeoutMs: PROBE_TIMEOUT_MS, signal: firstToken.signal },
   );
+  applySnapshot(model.providerId, model.id, result.rateLimit);
 
   if (!result.ok) {
     stopFirstTokenClock();
     if (firstToken.signal.aborted) {
       return { error: `Sin el primer token tras ${firstTokenDeadline / 1000} s`, kind: 'timeout' };
     }
-    return { error: result.message, kind: result.kind };
+    return { error: result.message, kind: result.kind, retryAfterMs: result.retryAfterMs };
   }
 
   let firstTokenAt: number | null = null;
@@ -322,7 +326,9 @@ function readCompletionTokens(data: string): number | null {
 /** Aplica el resultado de una medición a la salud del modelo. */
 async function applyMeasurement(model: StoredModel, outcome: Awaited<ReturnType<typeof measureModel>>): Promise<boolean> {
   if ('error' in outcome) {
+    if (outcome.kind === 'budget') return false;
     recordFailure(model.providerId, model.id, outcome.kind as never, outcome.error);
+    if (outcome.kind === 'rate_limit') penalize(model.providerId, model.id, outcome.retryAfterMs ?? null);
     if (outcome.kind === 'auth' || outcome.kind === 'payment_required') {
       await verifyAccountFailure(model, outcome.error);
     } else if (outcome.kind === 'model_not_found') {
@@ -331,7 +337,7 @@ async function applyMeasurement(model: StoredModel, outcome: Awaited<ReturnType<
     }
     return false;
   }
-  recordSuccess(model.providerId, model.id, outcome.ttftMs, outcome.tps);
+  recordSuccess(model.providerId, model.id, outcome.ttftMs, outcome.tps, estimatePromptTokens());
   return true;
 }
 
@@ -344,7 +350,7 @@ function hasHeadroom(model: StoredModel): boolean {
 }
 
 function probeable(model: StoredModel): boolean {
-  return hasHeadroom(model) && checkQuota(model.providerId, model.id, PROBE_TOKENS).ok;
+  return canSpendAutomatic(model.providerId) && hasHeadroom(model) && checkQuota(model.providerId, model.id, PROBE_TOKENS).ok;
 }
 
 /** Elige el candidato que más falta hace medir, o `null` si no toca sondear nada. */
@@ -376,17 +382,21 @@ export function pickProbeTargets(models: StoredModel[] = listModels()): StoredMo
   const porProveedor = new Map<ProviderId, number>();
   for (const model of models) porProveedor.set(model.providerId, (porProveedor.get(model.providerId) ?? 0) + 1);
 
-  const due: Array<{ model: StoredModel; staleness: number }> = [];
+  const due: Array<{ model: StoredModel; staleness: number; unmeasured: boolean }> = [];
   for (const model of models) {
     const state = health.get(`${model.providerId}:${model.id}`) ?? healthOf(model.providerId, model.id);
     if (isQuarantined(state)) continue;
-    if (stalenessMs(state) < probeCooldownMs(model, porProveedor.get(model.providerId) ?? 1)) continue;
+    const unmeasured = state.tps === null || state.ttftMs === null;
+    if (!unmeasured && stalenessMs(state) < probeCooldownMs(model, porProveedor.get(model.providerId) ?? 1)) continue;
     if (!probeable(model)) continue;
-    due.push({ model, staleness: stalenessMs(state) });
+    due.push({ model, staleness: stalenessMs(state), unmeasured });
   }
 
-  // Primero el que lleva más tiempo sin medirse.
-  due.sort((a, b) => b.staleness - a.staleness);
+  due.sort((a, b) => {
+    if (a.unmeasured !== b.unmeasured) return a.unmeasured ? -1 : 1;
+    if (a.unmeasured) return (b.model.qualityScore ?? 0) - (a.model.qualityScore ?? 0);
+    return b.staleness - a.staleness;
+  });
   return due.map((x) => x.model);
 }
 
@@ -491,7 +501,7 @@ async function measureBatch(byProvider: Map<ProviderId, StoredModel[]>, result: 
             // Quedarse sin cuota por minuto a mitad de la calibración es lo normal: con
             // 20 req/min el cubo se llena antes de recorrer el catálogo. Esperar el
             // hueco es la diferencia entre calibrar unos pocos y calibrarlos todos.
-            if (!(await waitForQuota(model))) {
+            if (!canSpendAutomatic(model.providerId) || !(await waitForQuota(model))) {
               result.skipped += 1;
               continue;
             }

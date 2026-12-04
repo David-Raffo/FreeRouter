@@ -25,6 +25,9 @@ import {
 import type { ModelInfo, ProviderId } from '../src/providers/types.js';
 import { buildServer } from '../src/index.js';
 import { measureModel, warmupAll } from '../src/routing/probe.js';
+import { executionTiming } from '../src/routing/execute.js';
+import { exploration } from '../src/routing/select.js';
+import { healthOf } from '../src/routing/health.js';
 import { renderPromptParts } from '../src/routes/prompt-log.js';
 import { LOG_TEXT_LIMIT } from '../src/store.js';
 import { allHealth } from '../src/routing/health.js';
@@ -192,6 +195,7 @@ async function waitUntil(condition: () => boolean, timeoutMs = 3000): Promise<bo
 let app: FastifyInstance;
 
 beforeEach(async () => {
+  exploration.rate = 0;
   useInMemoryDb();
   resetQuotaState();
   calls.length = 0;
@@ -657,7 +661,7 @@ y comillas "así" `.repeat(40),
     assert.equal(response.headers['x-freerouter-model'], 'llm7/abierto');
 
     // La revalidación de la clave es asíncrona.
-    const deadline = Date.now() + 2000;
+    const deadline = Date.now() + 5000;
     while (listModels(false).find((m) => m.id === 'con-saldo')?.enabled !== false && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
@@ -732,7 +736,10 @@ y comillas "así" `.repeat(40),
     assert.equal(response.headers['x-freerouter-model'], 'openrouter/bueno');
 
     // La comprobación de la clave es asíncrona; se espera a que termine.
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    const limite = Date.now() + 5000;
+    while (listModels(false).find((m) => m.id === 'vetado')?.enabled !== false && Date.now() < limite) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
 
     const providerKey = listProviderKeys().find((entry) => entry.providerId === 'openrouter');
     assert.equal(providerKey?.status, 'active', 'la clave sigue siendo válida');
@@ -915,24 +922,125 @@ y comillas "así" `.repeat(40),
     assert.equal(salud?.quarantinedUntil, null, 'y no en cuarentena con reintentos');
   });
 
-  it('un proveedor caído entra en cuarentena y el tráfico sigue por el otro', async () => {
+  it('un proveedor que falla pierde el primer puesto y el tráfico sigue por el otro', async () => {
     seedProvider('groq', 'g', 90, 30);
     seedProvider('nvidia', 'c', 50, 30);
     responders.groq = () => new Response('boom', { status: 500 });
 
     const key = seedKey('calidad');
-    for (let i = 0; i < 3; i += 1) {
+    for (let i = 0; i < 4; i += 1) {
       const response = await chat(app, key);
       assert.equal(response.statusCode, 200);
+      assert.equal(response.headers['x-freerouter-model'], 'nvidia/c');
     }
 
-    const before = calls.filter((call) => call.providerId === 'groq').length;
-    assert.equal(before, 3, 'los tres primeros intentos aún prueban Groq');
+    assert.equal(calls.filter((call) => call.providerId === 'groq').length, 1);
+  });
 
-    // Al tercer fallo consecutivo queda en cuarentena: deja de intentarse.
-    const response = await chat(app, key);
-    assert.equal(response.statusCode, 200);
-    assert.equal(response.headers['x-freerouter-model'], 'nvidia/c');
-    assert.equal(calls.filter((call) => call.providerId === 'groq').length, 3);
+  describe('ejecución con plazo del primer token y petición en paralelo', () => {
+    const original = { ...executionTiming };
+    afterEach(() => Object.assign(executionTiming, original));
+
+    function callado(): (body: Record<string, unknown>, signal?: AbortSignal | null) => Response {
+      return (_body, signal) =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              signal?.addEventListener('abort', () => controller.error(new Error('aborted')));
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        );
+    }
+
+    function tardio(ms: number, texto: string): (body: Record<string, unknown>, signal?: AbortSignal | null) => Response {
+      return (body, signal) => {
+        const encoder = new TextEncoder();
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async start(controller) {
+              signal?.addEventListener('abort', () => controller.error(new Error('aborted')));
+              await new Promise((resolve) => setTimeout(resolve, ms));
+              if (signal?.aborted) return;
+              controller.enqueue(encoder.encode(`data: ${chunk(texto, String(body.model))}\n\n`));
+              controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+              controller.close();
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        );
+      };
+    }
+
+    it('un proveedor que no suelta el primer token se abandona al plazo', async () => {
+      Object.assign(executionTiming, { firstTokenMaxMs: 150, hedgeUnknownMs: 60_000 });
+      seedProvider('groq', 'mudo', 90, 30);
+      seedProvider('nvidia', 'vivo', 50, 30);
+      responders.groq = callado();
+      responders.nvidia = (body) => sse([chunk('desde nvidia', String(body.model)), '[DONE]']);
+
+      const empezado = Date.now();
+      const response = await chat(app, seedKey('calidad'), { stream: true });
+
+      assert.equal(response.statusCode, 200);
+      assert.equal(response.headers['x-freerouter-model'], 'nvidia/vivo');
+      assert.ok(Date.now() - empezado < 3000);
+      assert.match(healthOf('groq', 'mudo').lastError ?? '', /^timeout/);
+    });
+
+    it('si el primero tarda, lanza otro en paralelo y se queda con el que antes responde', async () => {
+      Object.assign(executionTiming, { firstTokenMaxMs: 5000, hedgeUnknownMs: 50 });
+      seedProvider('groq', 'lento', 90, 30);
+      seedProvider('nvidia', 'agil', 50, 30);
+      responders.groq = tardio(600, 'desde groq');
+      responders.nvidia = (body) => sse([chunk('desde nvidia', String(body.model)), '[DONE]']);
+
+      const response = await chat(app, seedKey('calidad'), { stream: true });
+
+      assert.equal(response.headers['x-freerouter-model'], 'nvidia/agil');
+      assert.match(response.body, /desde nvidia/);
+      assert.equal(calls.filter((call) => call.providerId === 'groq').length, 1);
+      assert.equal(healthOf('groq', 'lento').consecutiveFailures, 0, 'el perdedor no cuenta como fallo');
+    });
+
+    it('la petición en paralelo nunca va a un proveedor con tope diario', async () => {
+      Object.assign(executionTiming, { firstTokenMaxMs: 5000, hedgeUnknownMs: 50 });
+      seedProvider('groq', 'lento', 90, 30);
+      saveProviderKey('openrouter', 'sk-or-test', { rpm: 30, tpm: null, rpd: 50, tpd: null });
+      replaceModels('openrouter', [model('openrouter', 'escaso', 50)]);
+      responders.groq = tardio(300, 'desde groq');
+
+      const response = await chat(app, seedKey('calidad'), { stream: true });
+
+      assert.equal(response.headers['x-freerouter-model'], 'groq/lento');
+      assert.equal(calls.filter((call) => call.providerId === 'openrouter').length, 0);
+    });
+
+    it('tras un 429 de cuota de cuenta no se insiste con otro modelo del mismo proveedor', async () => {
+      saveProviderKey('llm7', 'token', { rpm: 100, tpm: null, rpd: null, tpd: null });
+      replaceModels('llm7', [model('llm7', 'primero', 90), model('llm7', 'segundo', 80)]);
+      seedProvider('openrouter', 'respaldo', 40, 30);
+      responders.llm7 = () => rateLimited();
+
+      const response = await chat(app, seedKey('calidad'));
+
+      assert.equal(response.statusCode, 200);
+      assert.equal(response.headers['x-freerouter-model'], 'openrouter/respaldo');
+      assert.equal(calls.filter((call) => call.providerId === 'llm7').length, 1);
+    });
+
+    it('un proveedor inalcanzable no se reintenta con otro de sus modelos', async () => {
+      saveProviderKey('groq', 'gsk', { rpm: 100, tpm: null, rpd: null, tpd: null });
+      replaceModels('groq', [model('groq', 'uno', 90), model('groq', 'dos', 80)]);
+      seedProvider('nvidia', 'otro', 40, 30);
+      responders.groq = () => {
+        throw new Error('ECONNREFUSED');
+      };
+
+      const response = await chat(app, seedKey('calidad'));
+
+      assert.equal(response.headers['x-freerouter-model'], 'nvidia/otro');
+      assert.equal(calls.filter((call) => call.providerId === 'groq').length, 1);
+    });
   });
 });

@@ -96,6 +96,7 @@ export function forgetRetiredProviders(knownIds: ProviderId[]): string[] {
       db.prepare('DELETE FROM provider_keys WHERE provider_id = ?').run(id);
       db.prepare('DELETE FROM models WHERE provider_id = ?').run(id);
       db.prepare('DELETE FROM health WHERE provider_id = ?').run(id);
+      db.prepare('DELETE FROM auto_usage WHERE provider_id = ?').run(id);
     }
   });
   wipe(retired);
@@ -359,6 +360,22 @@ export function bumpDailyUsage(providerId: ProviderId, modelId: string, requests
     .run(providerId, modelId, utcDay(), requests, tokens);
 }
 
+export function bumpAutoUsage(providerId: ProviderId): void {
+  getDb()
+    .prepare(
+      `INSERT INTO auto_usage (provider_id, day, requests) VALUES (?, ?, 1)
+       ON CONFLICT(provider_id, day) DO UPDATE SET requests = requests + 1`,
+    )
+    .run(providerId, utcDay());
+}
+
+export function getAutoUsage(providerId: ProviderId): number {
+  const row = getDb()
+    .prepare('SELECT requests FROM auto_usage WHERE provider_id = ? AND day = ?')
+    .get(providerId, utcDay()) as { requests: number } | undefined;
+  return row?.requests ?? 0;
+}
+
 export function getDailyUsage(providerId: ProviderId, modelId: string): DailyUsage {
   const row = getDb()
     .prepare('SELECT requests, tokens FROM daily_usage WHERE provider_id = ? AND model_id = ? AND day = ?')
@@ -379,6 +396,7 @@ export function getProviderDailyUsage(providerId: ProviderId): DailyUsage {
 /** Borra el consumo de días pasados; se llama al arrancar. */
 export function pruneOldUsage(): void {
   getDb().prepare('DELETE FROM daily_usage WHERE day < ?').run(utcDay());
+  getDb().prepare('DELETE FROM auto_usage WHERE day < ?').run(utcDay());
 }
 
 // -------------------------------------------------------------------------- registro

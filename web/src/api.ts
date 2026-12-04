@@ -33,6 +33,7 @@ export interface ProviderCard {
   lastError: string | null;
   limits: QuotaLimits;
   models: number;
+  automatic: { used: number; budget: number };
 }
 
 export interface QuotaStatus {

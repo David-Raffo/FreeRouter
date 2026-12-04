@@ -250,8 +250,9 @@ function CalibrationStatus({ summary }: { summary: ModelsPage['summary'] }) {
   if (summary.uncalibrated > 0) {
     return (
       <div className="dim">
-        {summary.uncalibrated} de {summary.routable} modelos aún sin medir. El sondeo los irá cubriendo; mientras
-        tanto el router los ordena por calidad.
+        {summary.uncalibrated} de {summary.routable} modelos aún sin medir. El sondeo los cubre primero, sin pasar
+        del tope diario de peticiones automáticas de cada proveedor; mientras tanto el router les supone la velocidad
+        típica de su proveedor.
       </div>
     );
   }

@@ -13,6 +13,7 @@ import { generateApiKey } from '../crypto.js';
 import { connectProvider, refreshProviderModels } from '../providers/connect.js';
 import { loadDescriptors } from '../providers/descriptor.js';
 import { allProviders, getProvider, isProviderId, modelCapabilities } from '../providers/registry.js';
+import { automaticBudget } from '../routing/budget.js';
 import type { Capability } from '../providers/types.js';
 import { allHealth, isQuarantined } from '../routing/health.js';
 import { quotaStatus } from '../routing/quota.js';
@@ -26,6 +27,7 @@ import {
   listApiKeys,
   listModels,
   listProviderKeys,
+  getAutoUsage,
   clearRequestContent,
   recentRequests,
   requestDetail,
@@ -72,6 +74,7 @@ export function registerAdminRoutes(app: FastifyInstance): void {
         lastError: key?.lastError ?? null,
         limits: key?.limits ?? provider.defaultLimits,
         models: listModels(false).filter((model) => model.providerId === provider.id).length,
+        automatic: { used: getAutoUsage(provider.id), budget: automaticBudget(provider.id) },
       };
     });
   });
@@ -262,7 +265,7 @@ export function registerAdminRoutes(app: FastifyInstance): void {
     });
 
     return reply.send({
-      matches: routed.chain.length,
+      matches: routed.eligible,
       top: routed.chain.slice(0, 3).map((candidate) => ({
         providerId: candidate.model.providerId,
         modelId: candidate.model.id,

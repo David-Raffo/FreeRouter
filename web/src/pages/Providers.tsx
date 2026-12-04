@@ -90,6 +90,9 @@ function ProviderTile({ provider, onChange }: { provider: ProviderCard; onChange
         <>
           <div className="row wrap">
             <span className="pill">{provider.models} modelos</span>
+            <span className="pill" title="Peticiones automáticas de hoy (sondeos y comprobaciones) y su tope diario">
+              {provider.automatic.used}/{provider.automatic.budget} automáticas hoy
+            </span>
             <button className="ghost" disabled={busy} onClick={() => void run(() => api.refresh(provider.id))}>
               Refrescar modelos
             </button>

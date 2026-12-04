@@ -127,7 +127,8 @@
       "freeOnly": false,
       "defaultContext": 8192,
       "warning": "La credencial de Cloudflare son DOS datos: pega «idDeCuenta:token» separados por dos puntos. El id de cuenta está en la URL de tu panel de Cloudflare.",
-      "verifiedOn": "2026-09-05"
+      "verifiedOn": "2026-09-05",
+      "autoBudget": 40
     },
     {
       "id": "ovh",
@@ -427,7 +428,8 @@
       "publicModelList": true,
       "keyOptional": true,
       "defaultContext": 32768,
-      "warning": "Algunos modelos gratuitos de Kilo, y el alias kilo-auto/free, pueden pasar por proveedores que registran prompts y respuestas; los de NVIDIA son de uso de prueba. No lo uses para nada sensible."
+      "warning": "Algunos modelos gratuitos de Kilo, y el alias kilo-auto/free, pueden pasar por proveedores que registran prompts y respuestas; los de NVIDIA son de uso de prueba. No lo uses para nada sensible.",
+      "autoBudget": 60
     },
     {
       "id": "runcrate",
@@ -451,7 +453,8 @@
       "freeOnly": false,
       "freeIdPattern": "^(deepseek-ai/deepseek-v4\\.1-flash|zai-org/glm-5\\.3-flash|zai-org/glm-5\\.3|qwen/qwen3\\.8-flash|openai/gpt-oss-120b)$",
       "defaultContext": 32768,
-      "warning": "Si añades saldo a tu espacio de Runcrate, al agotarse la asignación semanal las peticiones pasan a cobrarse. Sin saldo, simplemente fallan hasta el lunes."
+      "warning": "Si añades saldo a tu espacio de Runcrate, al agotarse la asignación semanal las peticiones pasan a cobrarse. Sin saldo, simplemente fallan hasta el lunes.",
+      "autoBudget": 10
     },
     {
       "id": "gonka",
@@ -473,7 +476,8 @@
         "note": "Concesión mensual gratuita sin tarjeta, de al menos un millón de tokens del modelo más caro del catálogo, que se renueva el día 1 de cada mes y no se acumula. Exige verificar un móvil real (no VoIP) por SMS, una concesión por número. Las peticiones pagadas con la concesión tienen tope por minuto (unas 6/min según terceros). El catálogo rota por votación de la red (MiniMax M2.7, DeepSeek V4 Flash, GLM 5.3 Flash)."
       },
       "freeOnly": false,
-      "defaultContext": 32768
+      "defaultContext": 32768,
+      "autoBudget": 10
     }
   ]
 }

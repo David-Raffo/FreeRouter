@@ -3,7 +3,7 @@
  * datos, para que el comportamiento del router se pueda testear entero.
  */
 
-import type { HealthState } from './health.js';
+import { SHORT_PROMPT_TOKENS, type HealthState } from './health.js';
 import type { Profile, StoredModel } from '../store.js';
 
 export interface ProfileWeights {
@@ -19,9 +19,21 @@ export const PROFILE_WEIGHTS: Record<Profile, ProfileWeights> = {
   calidad: { quality: 0.85, speed: 0.15 },
 };
 
+export interface SpeedPrior {
+  ttftMs: number | null;
+  tps: number | null;
+  prefillMsPerKtok: number | null;
+}
+
 export interface Candidate {
   model: StoredModel;
   health: HealthState;
+  prior?: SpeedPrior;
+}
+
+export interface ScoreOptions {
+  promptTokens?: number;
+  now?: number;
 }
 
 export interface ScoredCandidate extends Candidate {
@@ -50,30 +62,57 @@ export interface ScoredCandidate extends Candidate {
  * Un modelo sin medidas se queda en 0,5 de velocidad: ni ventaja ni castigo por ser
  * nuevo. La calibración le pondrá su número.
  */
-export function scoreCandidates(candidates: Candidate[], profile: Profile): ScoredCandidate[] {
+export function scoreCandidates(candidates: Candidate[], profile: Profile, options: ScoreOptions = {}): ScoredCandidate[] {
   if (candidates.length === 0) return [];
   const weights = PROFILE_WEIGHTS[profile];
+  const now = options.now ?? Date.now();
+  const promptTokens = options.promptTokens ?? 0;
 
   return candidates
     .map((candidate) => {
       const quality = candidate.model.qualityScore ?? DEFAULT_QUALITY;
       const qualityNorm = normalizeQuality(quality);
-      const speedNorm =
-        SPEED_WEIGHTS.rate * normalizeRate(candidate.health.tps) +
-        SPEED_WEIGHTS.ttft * normalizeTtft(candidate.health.ttftMs);
+      const { health, prior } = candidate;
+      const freshness = measurementWeight(health, now);
+
+      const measuredTtft = predictTtft(health.ttftMs, health.prefillMsPerKtok ?? prior?.prefillMsPerKtok ?? null, promptTokens);
+      const priorTtft = predictTtft(prior?.ttftMs ?? null, prior?.prefillMsPerKtok ?? null, promptTokens);
+
+      const rateNorm = blend(normalizeRate(health.tps), normalizeRate(prior?.tps ?? null), health.tps === null ? 0 : freshness);
+      const ttftNorm = blend(normalizeTtft(measuredTtft), normalizeTtft(priorTtft), measuredTtft === null ? 0 : freshness);
+      const speedNorm = SPEED_WEIGHTS.rate * rateNorm + SPEED_WEIGHTS.ttft * ttftNorm;
 
       const base = weights.quality * qualityNorm + weights.speed * speedNorm;
+      const reliability = health.successRate ?? 1;
 
       return {
         ...candidate,
         qualityNorm,
         speedNorm,
-        ttftMs: candidate.health.ttftMs,
-        tps: candidate.health.tps,
-        score: base * qualityPenalty(quality),
+        ttftMs: health.ttftMs,
+        tps: health.tps,
+        score: base * qualityPenalty(quality) * reliability * reliability,
       };
     })
     .sort((a, b) => b.score - a.score);
+}
+
+export const MEASUREMENT_HALF_LIFE_MS = 24 * 60 * 60_000;
+
+function measurementWeight(health: HealthState, now: number): number {
+  if (!health.lastOkAt) return 1;
+  const age = Math.max(0, now - Date.parse(health.lastOkAt));
+  return Math.pow(0.5, age / MEASUREMENT_HALF_LIFE_MS);
+}
+
+function predictTtft(ttftMs: number | null, prefillMsPerKtok: number | null, promptTokens: number): number | null {
+  if (ttftMs === null) return null;
+  if (prefillMsPerKtok === null || promptTokens < SHORT_PROMPT_TOKENS) return ttftMs;
+  return ttftMs + prefillMsPerKtok * (promptTokens / 1000);
+}
+
+function blend(measured: number, prior: number, weight: number): number {
+  return weight * measured + (1 - weight) * prior;
 }
 
 /**

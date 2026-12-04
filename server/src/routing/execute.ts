@@ -21,8 +21,10 @@ import {
   shrinkContextLength,
   type StoredModel,
 } from '../store.js';
-import { recordFailure, recordSuccess } from './health.js';
-import { applySnapshot, clearRateLimitStreak, penalize, reserve, settle } from './quota.js';
+import { healthOf, recordFailure, recordSuccess } from './health.js';
+import { spendAutomatic } from './budget.js';
+import { applySnapshot, checkQuota, clearRateLimitStreak, effectiveLimits, penalize, reserve, settle } from './quota.js';
+import { MAX_ATTEMPTS } from './select.js';
 import type { ScoredCandidate } from './score.js';
 import { estimateCompletionTokens, type TokenEstimate } from './tokens.js';
 
@@ -96,130 +98,349 @@ export async function execute(options: ExecuteOptions): Promise<ExecuteResult> {
   const wantsStream = body.stream === true;
   const measureTtft = options.measureTtft === true;
 
-  for (const candidate of chain) {
+  const used = new Set<number>();
+  const downProviders = new Set<ProviderId>();
+  const serverFailures = new Map<ProviderId, number>();
+  let tried = 0;
+
+  const usable = (index: number): Prepared | null => {
+    const candidate = chain[index];
+    if (!candidate || used.has(index)) return null;
     const model = candidate.model;
     const provider = getProvider(model.providerId);
-    if (!provider) continue;
-
-    // El reloj arranca por candidato, no por petición: lo que se quiere medir es el
-    // coste de cada intento por separado.
-    const attemptStartedAt = performance.now();
-    const since = () => performance.now() - attemptStartedAt;
-
+    if (!provider || downProviders.has(model.providerId)) return null;
+    if (!checkQuota(model.providerId, model.id, estimate.total).ok) return null;
     const secret = getProviderKeySecret(model.providerId);
-    if (secret === null) {
-      attempts.push({ providerId: model.providerId, modelId: model.id, errorKind: 'auth', message: 'Sin clave activa', ms: since() });
-      continue;
-    }
+    if (secret === null) return null;
+    return { candidate, model, provider, secret };
+  };
 
-    // La cuota se consume antes de llamar: si la petición falla, el proveedor la ha
-    // contado igual (en OpenRouter literalmente), y así dos peticiones simultáneas no
-    // se cuelan por el mismo hueco.
-    reserve(model.providerId, model.id, estimate.total);
-
-    // Se pide troceado si el cliente lo quiere, o si hay que medir el TTFT y este modelo
-    // no nos ha dicho ya que no sabe. La respuesta se rearma antes de contestar, así que
-    // el cliente no nota nada.
-    let streamUpstream = wantsStream || (measureTtft && !model.streamingUnsupported);
-
-    let result = await callChat(provider, secret, { ...body, model: model.id, stream: streamUpstream }, { signal });
-    applySnapshot(model.providerId, model.id, result.rateLimit);
-
-    // El streaming lo hemos añadido nosotros, así que su rechazo no puede costarle nada
-    // al modelo: se reintenta de una pieza y se apunta para no volver a pedírselo. Medir
-    // el TTFT es un extra y nunca debe convertir una petición buena en un fallo.
-    if (!result.ok && streamUpstream && !wantsStream && rejectedStreaming(result.kind)) {
-      markStreamingUnsupported(model.providerId, model.id);
-      streamUpstream = false;
-      result = await callChat(provider, secret, { ...body, model: model.id, stream: false }, { signal });
-      applySnapshot(model.providerId, model.id, result.rateLimit);
-    }
-
-    if (!result.ok) {
-      handleFailure(model, result.kind, result.message, result.retryAfterMs, estimate);
-      attempts.push({ providerId: model.providerId, modelId: model.id, errorKind: result.kind, message: result.message, ms: since() });
-      if (!shouldTryNextCandidate(result.kind)) return { ok: false, attempts };
-      continue;
-    }
-
-    // Un proveedor puede ignorar `stream: true` y contestar de una pieza igualmente. Si
-    // no lo pedía el cliente, no es un problema: se lee como JSON y lo único que se
-    // pierde es el TTFT, que sin trocear no existe. Tratarlo como stream roto sería
-    // descartar una respuesta perfectamente válida.
-    const servedAsStream = (result.response.headers.get('content-type') ?? '').includes('event-stream');
-    const readAsJson = !wantsStream && (!streamUpstream || !servedAsStream);
-
-    if (readAsJson) {
-      const finished = await readJson(result.response);
-      if (!finished.ok) {
-        handleFailure(model, 'server', finished.message, null, estimate);
-        attempts.push({ providerId: model.providerId, modelId: model.id, errorKind: 'server', message: finished.message, ms: since() });
+  const takeNext = (): Prepared | null => {
+    for (let index = 0; index < chain.length; index += 1) {
+      if (used.has(index)) continue;
+      const candidate = chain[index]!;
+      if (getProvider(candidate.model.providerId) && getProviderKeySecret(candidate.model.providerId) === null) {
+        used.add(index);
+        attempts.push({ providerId: candidate.model.providerId, modelId: candidate.model.id, errorKind: 'auth', message: 'Sin clave activa', ms: 0 });
         continue;
       }
-      const totalMs = performance.now() - result.startedAt;
-      const usage = readUsage(finished.payload);
-      finalizeAccounting(model, estimate, usage, null, totalMs);
-      return { ok: true, stream: false, model, payload: finished.payload, ttftMs: null, totalMs, usage, attempts };
+      const prepared = usable(index);
+      used.add(index);
+      if (prepared) return prepared;
     }
+    return null;
+  };
 
-    const opened = await openStream(result.response, result.startedAt);
-    if (!opened.ok) {
-      // Devolvió 200 y un stream que no sirve. Si el troceado era idea nuestra, se
-      // reintenta de una pieza en vez de castigar al modelo por algo que no pedía.
-      if (!wantsStream) {
-        markStreamingUnsupported(model.providerId, model.id);
-        const plain = await callChat(provider, secret, { ...body, model: model.id, stream: false }, { signal });
-        applySnapshot(model.providerId, model.id, plain.rateLimit);
-        if (plain.ok) {
-          const finished = await readJson(plain.response);
-          if (finished.ok) {
-            const totalMs = performance.now() - plain.startedAt;
-            const usage = readUsage(finished.payload);
-            finalizeAccounting(model, estimate, usage, null, totalMs);
-            return { ok: true, stream: false, model, payload: finished.payload, ttftMs: null, totalMs, usage, attempts };
-          }
-        }
-      }
-      handleFailure(model, opened.kind, opened.message, null, estimate);
-      attempts.push({ providerId: model.providerId, modelId: model.id, errorKind: opened.kind, message: opened.message, ms: since() });
-      if (!shouldTryNextCandidate(opened.kind)) return { ok: false, attempts };
-      continue;
+  const takeHedge = (primary: Prepared): Prepared | null => {
+    for (let index = 0; index < chain.length; index += 1) {
+      const candidate = chain[index];
+      if (!candidate || used.has(index)) continue;
+      if (candidate.model.providerId === primary.model.providerId) continue;
+      if (effectiveLimits(candidate.model.providerId, candidate.model.id).rpd !== null) continue;
+      const prepared = usable(index);
+      if (!prepared) continue;
+      used.add(index);
+      return prepared;
     }
+    return null;
+  };
 
-    // El cliente no quería streaming: se consume entero y se rearma la respuesta normal.
-    // Lo que se gana es el TTFT, que en una respuesta de una pieza no existe.
-    if (!wantsStream) {
-      const collected = await collectCompletion(opened, model.id);
-      if (!collected.ok) {
-        handleFailure(model, 'server', collected.message, null, estimate);
-        attempts.push({ providerId: model.providerId, modelId: model.id, errorKind: 'server', message: collected.message, ms: since() });
-        continue;
-      }
-      const totalMs = performance.now() - result.startedAt;
-      finalizeAccounting(model, estimate, collected.usage, opened.ttftMs, totalMs);
-      return {
-        ok: true,
-        stream: false,
-        model,
-        payload: collected.payload,
-        ttftMs: opened.ttftMs,
-        totalMs,
-        usage: collected.usage,
-        attempts,
-      };
-    }
+  const context: RunContext = { body, estimate, signal, wantsStream, measureTtft };
 
-    // A partir de aquí ya no hay vuelta atrás: el cliente va a recibir tokens.
-    let resolveDone: (value: { usage: Usage | null; totalMs: number; text: string }) => void;
-    const done = new Promise<{ usage: Usage | null; totalMs: number; text: string }>((resolve) => {
-      resolveDone = resolve;
+  const recordLoss = (run: Run, outcome: Failed): void => {
+    attempts.push({
+      providerId: run.prepared.model.providerId,
+      modelId: run.prepared.model.id,
+      errorKind: outcome.kind,
+      message: outcome.message,
+      ms: outcome.ms,
     });
+    const providerId = run.prepared.model.providerId;
+    if (outcome.kind === 'network') downProviders.add(providerId);
+    if (outcome.kind === 'server') {
+      const count = (serverFailures.get(providerId) ?? 0) + 1;
+      serverFailures.set(providerId, count);
+      if (count >= 2) downProviders.add(providerId);
+    }
+  };
 
-    const events = relay(opened, model, estimate, result.startedAt, opened.ttftMs, (value) => resolveDone(value));
-    return { ok: true, stream: true, model, events, ttftMs: opened.ttftMs, attempts, done };
+  while (tried < MAX_ATTEMPTS && !signal?.aborted) {
+    const primary = takeNext();
+    if (!primary) break;
+    tried += 1;
+
+    const runs: Run[] = [startRun(primary, context)];
+    const hedgeDelay = runs[0]!.streamUpstream ? hedgeDelayMs(primary.model) : null;
+    let winner: { run: Run; outcome: Committed } | null = null;
+
+    while (runs.some((run) => !run.settled) && !winner) {
+      const pending = runs.filter((run) => !run.settled);
+      const canHedge = hedgeDelay !== null && runs.length === 1 && tried < MAX_ATTEMPTS;
+      const timer = canHedge ? delay(hedgeDelay) : null;
+      const first = await Promise.race([
+        ...pending.map((run) => run.promise.then((outcome) => ({ run, outcome }))),
+        ...(timer ? [timer.promise.then(() => null)] : []),
+      ]);
+      timer?.cancel();
+
+      if (first === null) {
+        const hedge = takeHedge(primary);
+        if (hedge) {
+          tried += 1;
+          runs.push(startRun(hedge, context));
+        } else {
+          const only = runs[0]!;
+          const outcome = await only.promise;
+          if (outcome.ok) winner = { run: only, outcome };
+          else if (!outcome.cancelled) recordLoss(only, outcome);
+        }
+        continue;
+      }
+
+      if (first.outcome.ok) {
+        winner = { run: first.run, outcome: first.outcome };
+      } else if (!first.outcome.cancelled) {
+        recordLoss(first.run, first.outcome);
+      }
+    }
+
+    if (winner) {
+      for (const run of runs) {
+        if (run !== winner.run) cancelRun(run);
+      }
+      const finished = await finish(winner.run, winner.outcome, context, attempts);
+      if (finished) return finished;
+    }
   }
 
   return { ok: false, attempts };
+}
+
+interface Prepared {
+  candidate: ScoredCandidate;
+  model: StoredModel;
+  provider: Provider;
+  secret: string;
+}
+
+interface RunContext {
+  body: Record<string, unknown>;
+  estimate: TokenEstimate;
+  signal?: AbortSignal;
+  wantsStream: boolean;
+  measureTtft: boolean;
+}
+
+type Committed =
+  | { ok: true; json: true; payload: Record<string, unknown>; totalMs: number; usage: Usage | null; ms: number }
+  | { ok: true; json: false; opened: OpenedStream; startedAt: number; ms: number };
+
+interface Failed {
+  ok: false;
+  kind: ErrorKind;
+  message: string;
+  ms: number;
+  cancelled: boolean;
+}
+
+interface Run {
+  prepared: Prepared;
+  control: AbortController;
+  streamUpstream: boolean;
+  promise: Promise<Committed | Failed>;
+  settled: boolean;
+}
+
+export const executionTiming = {
+  firstTokenMinMs: 8_000,
+  firstTokenMaxMs: 25_000,
+  hedgeMinMs: 1_500,
+  hedgeMaxMs: 8_000,
+  hedgeUnknownMs: 6_000,
+};
+
+export function firstTokenDeadlineMs(model: StoredModel): number {
+  const ttft = healthOf(model.providerId, model.id).ttftMs;
+  const { firstTokenMinMs, firstTokenMaxMs } = executionTiming;
+  if (ttft === null) return firstTokenMaxMs;
+  return Math.min(firstTokenMaxMs, Math.max(firstTokenMinMs, ttft * 4));
+}
+
+export function hedgeDelayMs(model: StoredModel): number {
+  const ttft = healthOf(model.providerId, model.id).ttftMs;
+  const { hedgeMinMs, hedgeMaxMs, hedgeUnknownMs } = executionTiming;
+  if (ttft === null) return hedgeUnknownMs;
+  return Math.min(hedgeMaxMs, Math.max(hedgeMinMs, ttft * 2.5));
+}
+
+function delay(ms: number): { promise: Promise<void>; cancel: () => void } {
+  let timer: NodeJS.Timeout | null = null;
+  const promise = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, ms);
+  });
+  return {
+    promise,
+    cancel: () => {
+      if (timer) clearTimeout(timer);
+    },
+  };
+}
+
+function startRun(prepared: Prepared, context: RunContext): Run {
+  const control = new AbortController();
+  const streamUpstream = context.wantsStream || (context.measureTtft && !prepared.model.streamingUnsupported);
+  const run: Run = { prepared, control, streamUpstream, promise: Promise.resolve(null as never), settled: false };
+  run.promise = runCandidate(prepared, context, control, streamUpstream).then((outcome) => {
+    run.settled = true;
+    return outcome;
+  });
+  return run;
+}
+
+function cancelRun(run: Run): void {
+  run.control.abort();
+  void run.promise.then((outcome) => {
+    if (outcome.ok && !outcome.json) void outcome.opened.iterator.return(undefined).catch(() => undefined);
+  });
+}
+
+async function runCandidate(
+  prepared: Prepared,
+  context: RunContext,
+  control: AbortController,
+  initialStreamUpstream: boolean,
+): Promise<Committed | Failed> {
+  const { model, provider, secret } = prepared;
+  const { body, estimate, wantsStream } = context;
+  const attemptStartedAt = performance.now();
+  const since = () => performance.now() - attemptStartedAt;
+  const baseSignal = context.signal ? AbortSignal.any([context.signal, control.signal]) : control.signal;
+  const cancelled = (): boolean => control.signal.aborted || Boolean(context.signal?.aborted);
+
+  const fail = (kind: ErrorKind, message: string, retryAfterMs: number | null = null): Failed => {
+    if (cancelled()) return { ok: false, kind, message, ms: since(), cancelled: true };
+    handleFailure(model, kind, message, retryAfterMs, estimate);
+    return { ok: false, kind, message, ms: since(), cancelled: false };
+  };
+
+  reserve(model.providerId, model.id, estimate.total);
+
+  let streamUpstream = initialStreamUpstream;
+  const deadlineMs = firstTokenDeadlineMs(model);
+  const deadline = new AbortController();
+  const deadlineTimer = streamUpstream ? setTimeout(() => deadline.abort(), deadlineMs) : null;
+  const stopDeadline = (): void => {
+    if (deadlineTimer) clearTimeout(deadlineTimer);
+  };
+  const timedOut = (): boolean => deadline.signal.aborted && !cancelled();
+  const timeoutMessage = `Sin el primer token tras ${Math.round(deadlineMs / 1000)} s`;
+  const firstSignal = streamUpstream ? AbortSignal.any([baseSignal, deadline.signal]) : baseSignal;
+
+  let result = await callChat(provider, secret, { ...body, model: model.id, stream: streamUpstream }, { signal: firstSignal });
+  applySnapshot(model.providerId, model.id, result.rateLimit);
+
+  if (!result.ok && timedOut()) {
+    stopDeadline();
+    return fail('timeout', timeoutMessage);
+  }
+
+  if (!result.ok && streamUpstream && !wantsStream && rejectedStreaming(result.kind)) {
+    stopDeadline();
+    markStreamingUnsupported(model.providerId, model.id);
+    streamUpstream = false;
+    result = await callChat(provider, secret, { ...body, model: model.id, stream: false }, { signal: baseSignal });
+    applySnapshot(model.providerId, model.id, result.rateLimit);
+  }
+
+  if (!result.ok) {
+    stopDeadline();
+    return fail(result.kind, result.message, result.retryAfterMs);
+  }
+
+  const servedAsStream = (result.response.headers.get('content-type') ?? '').includes('event-stream');
+  const readAsJson = !wantsStream && (!streamUpstream || !servedAsStream);
+
+  if (readAsJson) {
+    stopDeadline();
+    const finished = await readJson(result.response);
+    if (!finished.ok) return fail('server', finished.message);
+    const totalMs = performance.now() - result.startedAt;
+    return { ok: true, json: true, payload: finished.payload, totalMs, usage: readUsage(finished.payload), ms: since() };
+  }
+
+  const opened = await openStream(result.response, result.startedAt);
+  stopDeadline();
+  if (!opened.ok) {
+    if (timedOut()) return fail('timeout', timeoutMessage);
+    if (!wantsStream && !cancelled()) {
+      markStreamingUnsupported(model.providerId, model.id);
+      const plain = await callChat(provider, secret, { ...body, model: model.id, stream: false }, { signal: baseSignal });
+      applySnapshot(model.providerId, model.id, plain.rateLimit);
+      if (plain.ok) {
+        const finished = await readJson(plain.response);
+        if (finished.ok) {
+          const totalMs = performance.now() - plain.startedAt;
+          return { ok: true, json: true, payload: finished.payload, totalMs, usage: readUsage(finished.payload), ms: since() };
+        }
+      }
+    }
+    return fail(opened.kind, opened.message);
+  }
+
+  return { ok: true, json: false, opened, startedAt: result.startedAt, ms: since() };
+}
+
+async function finish(
+  run: Run,
+  committed: Committed,
+  context: RunContext,
+  attempts: Attempt[],
+): Promise<ExecuteResult | null> {
+  const { model } = run.prepared;
+  const { estimate, wantsStream } = context;
+
+  if (committed.json) {
+    finalizeAccounting(model, estimate, committed.usage, null, committed.totalMs);
+    return {
+      ok: true,
+      stream: false,
+      model,
+      payload: committed.payload,
+      ttftMs: null,
+      totalMs: committed.totalMs,
+      usage: committed.usage,
+      attempts,
+    };
+  }
+
+  const { opened, startedAt } = committed;
+  if (!wantsStream) {
+    const collected = await collectCompletion(opened, model.id);
+    if (!collected.ok) {
+      handleFailure(model, 'server', collected.message, null, estimate);
+      attempts.push({ providerId: model.providerId, modelId: model.id, errorKind: 'server', message: collected.message, ms: committed.ms });
+      return null;
+    }
+    const totalMs = performance.now() - startedAt;
+    finalizeAccounting(model, estimate, collected.usage, opened.ttftMs, totalMs);
+    return {
+      ok: true,
+      stream: false,
+      model,
+      payload: collected.payload,
+      ttftMs: opened.ttftMs,
+      totalMs,
+      usage: collected.usage,
+      attempts,
+    };
+  }
+
+  let resolveDone: (value: { usage: Usage | null; totalMs: number; text: string }) => void;
+  const done = new Promise<{ usage: Usage | null; totalMs: number; text: string }>((resolve) => {
+    resolveDone = resolve;
+  });
+  const events = relay(opened, model, estimate, startedAt, opened.ttftMs, (value) => resolveDone(value));
+  return { ok: true, stream: true, model, events, ttftMs: opened.ttftMs, attempts, done };
 }
 
 /**
@@ -331,6 +552,7 @@ async function probeModel(
   secret: string,
   modelId: string,
 ): Promise<'ok' | 'account' | 'otro'> {
+  spendAutomatic(provider.id);
   const result = await callChat(
     provider,
     secret,
@@ -382,7 +604,7 @@ function finalizeAccounting(
   const actualTokens = usage ? usage.promptTokens + usage.completionTokens : estimate.total;
   settle(model.providerId, model.id, estimate.total, actualTokens);
   clearRateLimitStreak(model.providerId, model.id);
-  recordSuccess(model.providerId, model.id, ttftMs, computeTps(usage, ttftMs, totalMs));
+  recordSuccess(model.providerId, model.id, ttftMs, computeTps(usage, ttftMs, totalMs), usage?.promptTokens ?? estimate.prompt);
 }
 
 async function readJson(response: Response): Promise<{ ok: true; payload: Record<string, unknown> } | { ok: false; message: string }> {

@@ -18,7 +18,8 @@ import {
   settle,
 } from '../src/routing/quota.js';
 import { getProvider } from '../src/providers/registry.js';
-import { probeCooldownMs } from '../src/routing/probe.js';
+import { pickProbeTargets, probeCooldownMs } from '../src/routing/probe.js';
+import { automaticBudget, canSpendAutomatic, spendAutomatic } from '../src/routing/budget.js';
 import { buildProvider } from '../src/providers/generic.js';
 import type { ProviderDescriptor } from '../src/providers/descriptor.js';
 import { computeTps } from '../src/routing/execute.js';
@@ -60,6 +61,8 @@ function health(overrides: Partial<HealthState> & { providerId: ProviderId; mode
     consecutiveFailures: 0,
     quarantinedUntil: null,
     samples: 0,
+    successRate: null,
+    prefillMsPerKtok: null,
     ...overrides,
   };
 }
@@ -974,5 +977,117 @@ describe('proveedores retirados del catálogo', () => {
     saveProviderKey('groq', 'gsk-test', null);
     assert.deepEqual(forgetRetiredProviders(['groq', 'nvidia']), []);
     assert.equal(listProviderKeys().length, 1);
+  });
+});
+
+describe('puntuación con fiabilidad, valores previos y caducidad', () => {
+  const DIA = 24 * 60 * 60_000;
+
+  it('un modelo que falla a menudo cae por debajo de uno igual que no falla', () => {
+    const fiable = model({ providerId: 'groq', id: 'fiable' });
+    const inestable = model({ providerId: 'nvidia', id: 'inestable' });
+    const scored = scoreCandidates(
+      [
+        { model: fiable, health: health({ providerId: 'groq', modelId: 'fiable', ttftMs: 500, tps: 80, successRate: 1 }) },
+        { model: inestable, health: health({ providerId: 'nvidia', modelId: 'inestable', ttftMs: 500, tps: 80, successRate: 0.6 }) },
+      ],
+      'balanceado',
+    );
+    assert.equal(scored[0]?.model.id, 'fiable');
+    assert.ok(scored[1]!.score < scored[0]!.score * 0.5);
+  });
+
+  it('un modelo sin medir hereda la velocidad típica de su proveedor', () => {
+    const deRapido = model({ providerId: 'groq', id: 'nuevo-groq' });
+    const deLento = model({ providerId: 'openrouter', id: 'nuevo-openrouter' });
+    const scored = scoreCandidates(
+      [
+        { model: deLento, health: health({ providerId: 'openrouter', modelId: 'nuevo-openrouter' }), prior: { ttftMs: 4000, tps: 15, prefillMsPerKtok: null } },
+        { model: deRapido, health: health({ providerId: 'groq', modelId: 'nuevo-groq' }), prior: { ttftMs: 200, tps: 300, prefillMsPerKtok: null } },
+      ],
+      'rapido',
+    );
+    assert.equal(scored[0]?.model.id, 'nuevo-groq');
+  });
+
+  it('una medida vieja pesa menos que una reciente', () => {
+    const now = Date.now();
+    const rapidoViejo = model({ providerId: 'groq', id: 'viejo' });
+    const rapidoReciente = model({ providerId: 'nvidia', id: 'reciente' });
+    const prior = { ttftMs: 5000, tps: 10, prefillMsPerKtok: null };
+    const scored = scoreCandidates(
+      [
+        { model: rapidoViejo, health: health({ providerId: 'groq', modelId: 'viejo', ttftMs: 200, tps: 200, lastOkAt: new Date(now - 4 * DIA).toISOString() }), prior },
+        { model: rapidoReciente, health: health({ providerId: 'nvidia', modelId: 'reciente', ttftMs: 200, tps: 200, lastOkAt: new Date(now).toISOString() }), prior },
+      ],
+      'rapido',
+      { now },
+    );
+    assert.equal(scored[0]?.model.id, 'reciente');
+    assert.ok(scored[1]!.speedNorm < scored[0]!.speedNorm * 0.6);
+  });
+
+  it('con un prompt largo gana el que procesa la entrada más rápido', () => {
+    const arrancaRapido = model({ providerId: 'groq', id: 'arranca-rapido' });
+    const digiereRapido = model({ providerId: 'nvidia', id: 'digiere-rapido' });
+    const candidatos = [
+      { model: arrancaRapido, health: health({ providerId: 'groq', modelId: 'arranca-rapido', ttftMs: 300, tps: 100, prefillMsPerKtok: 800 }) },
+      { model: digiereRapido, health: health({ providerId: 'nvidia', modelId: 'digiere-rapido', ttftMs: 600, tps: 100, prefillMsPerKtok: 20 }) },
+    ];
+    assert.equal(scoreCandidates(candidatos, 'rapido', { promptTokens: 100 })[0]?.model.id, 'arranca-rapido');
+    assert.equal(scoreCandidates(candidatos, 'rapido', { promptTokens: 20_000 })[0]?.model.id, 'digiere-rapido');
+  });
+
+  it('un prompt largo alimenta el tiempo de prefill y no ensucia el TTFT base', () => {
+    recordSuccess('groq', 'm', 400, 100, 200);
+    recordSuccess('groq', 'm', 4400, 100, 10_000);
+    const state = healthOf('groq', 'm');
+    assert.equal(state.ttftMs, 400);
+    assert.equal(state.prefillMsPerKtok, 400);
+    assert.equal(state.successRate, 1);
+  });
+
+  it('los fallos bajan la tasa de éxito y los 429 no', () => {
+    recordSuccess('groq', 'm', 400, 100);
+    recordFailure('groq', 'm', 'rate_limit', '429');
+    assert.equal(healthOf('groq', 'm').successRate, 1);
+    recordFailure('groq', 'm', 'server', '500');
+    assert.ok(healthOf('groq', 'm').successRate! < 1);
+  });
+});
+
+describe('sondeo y presupuesto de peticiones automáticas', () => {
+  it('un modelo usado con respuestas cortas sigue pendiente de medir su ritmo', () => {
+    saveProviderKey('nvidia', 'nvapi-test', { rpm: 100, tpm: null, rpd: null, tpd: null });
+    replaceModels('nvidia', [{ providerId: 'nvidia', id: 'corto', displayName: 'corto', contextLength: 8000, maxCompletionTokens: null, inputModalities: ['text'], outputModalities: ['text'], supportsTools: true, qualityScore: 30, qualitySource: 'measured', requiresIdentifiedAccount: false }]);
+    recordSuccess('nvidia', 'corto', 300, null);
+
+    assert.ok(pickProbeTargets().some((target) => target.id === 'corto'));
+  });
+
+  it('los sin medir van primero y por calidad', () => {
+    saveProviderKey('nvidia', 'nvapi-test', { rpm: 100, tpm: null, rpd: null, tpd: null });
+    const base = { providerId: 'nvidia', contextLength: 8000, maxCompletionTokens: null, inputModalities: ['text'], outputModalities: ['text'], supportsTools: true, qualitySource: 'measured', requiresIdentifiedAccount: false } as const;
+    replaceModels('nvidia', [
+      { ...base, id: 'flojo', displayName: 'flojo', qualityScore: 10 },
+      { ...base, id: 'bueno', displayName: 'bueno', qualityScore: 40 },
+    ]);
+    assert.deepEqual(pickProbeTargets().map((target) => target.id), ['bueno', 'flojo']);
+  });
+
+  it('el presupuesto sale de la cuota diaria o del catálogo', () => {
+    saveProviderKey('openrouter', 'sk-or-test', { rpm: 20, tpm: null, rpd: 50, tpd: null });
+    replaceModels('openrouter', [{ providerId: 'openrouter', id: 'x:free', displayName: 'x', contextLength: 8000, maxCompletionTokens: null, inputModalities: ['text'], outputModalities: ['text'], supportsTools: true, qualityScore: 30, qualitySource: 'measured', requiresIdentifiedAccount: false }]);
+    assert.equal(automaticBudget('openrouter'), 7);
+    assert.equal(automaticBudget('kilo'), 60);
+  });
+
+  it('agotado el presupuesto del día no se sondea nada más', () => {
+    saveProviderKey('openrouter', 'sk-or-test', { rpm: 20, tpm: null, rpd: 50, tpd: null });
+    replaceModels('openrouter', [{ providerId: 'openrouter', id: 'x:free', displayName: 'x', contextLength: 8000, maxCompletionTokens: null, inputModalities: ['text'], outputModalities: ['text'], supportsTools: true, qualityScore: 30, qualitySource: 'measured', requiresIdentifiedAccount: false }]);
+    for (let i = 0; i < 7; i += 1) spendAutomatic('openrouter');
+
+    assert.equal(canSpendAutomatic('openrouter'), false);
+    assert.deepEqual(pickProbeTargets(), []);
   });
 });

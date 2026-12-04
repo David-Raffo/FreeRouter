@@ -90,6 +90,8 @@ export interface ProviderDescriptor {
    */
   modelsDevKey?: string;
 
+  autoBudget?: number;
+
   /** Cuándo se verificaron por última vez estos datos contra el proveedor. */
   verifiedOn?: string;
   /** Aviso que el panel enseña junto al proveedor. */

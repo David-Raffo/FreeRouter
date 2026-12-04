@@ -287,6 +287,27 @@ the maximum even when its advantage was imperceptible.
 Required capabilities do not come only from the API key: if the request includes an image
 or defines tools, they are required even if the key did not declare them.
 
+### Deciding well with incomplete data
+
+The score above is adjusted with four corrections:
+
+- **Reliability.** Each model keeps a moving average of its success rate, and the score is
+  multiplied by its square. A model failing 1 in 3 times never reached quarantine (the
+  consecutive-failure counter resets on every success) and kept coming first; now at 70 %
+  success it keeps half its score. 429s do not count: they are quota, not breakage.
+- **Per-provider starting value.** An unmeasured model no longer sits at the middle of the
+  speed scale: it inherits the median of its provider's measured models. A new Groq model
+  is assumed fast and an OpenRouter `:free` one slow, without spending a probe.
+- **Measurements expire.** A measurement loses half its weight every 24 hours and drifts
+  towards the provider's typical value. Free tiers change with the time of day, and a
+  figure from a week ago should not weigh like one from five minutes ago. Exploration (5 %
+  of requests) also tries models whose measurements are over a day old, not only those
+  never measured, and never one that has just failed.
+- **Start-up time by prompt size.** TTFT grows with the input. With prompts over 2,000
+  tokens the router learns separately how many milliseconds each model takes per thousand
+  input tokens, and the score uses the TTFT predicted for *that* request: a long prompt
+  goes to whoever processes it fast, not to whoever starts fast on short prompts.
+
 ## Quotas
 
 This is the reason the project exists. A model without quota **is not considered for
@@ -590,6 +611,19 @@ Learned from real traffic, not in theory:
   is not: OpenCode returned 400 with "Upstream request failed: Model is unavailable", which
   is its own problem in disguise. If every candidate agrees on rejecting it, then a 400
   with the reason is returned instead of a generic 502.
+- **A hung provider does not keep you waiting.** On top of the 2-minute total cap, each
+  model has a first-token deadline: four times its usual TTFT, between 8 and 25 s (25 s if
+  not yet measured). If it has not started by then, the next candidate is tried.
+- **Parallel backup request.** If the first candidate takes more than 2.5 times its usual
+  TTFT (between 1.5 and 8 s; 6 s if unmeasured), the same request is sent to the next
+  candidate and whichever emits a token first wins; the other is cancelled and does not
+  count as a failure. It only goes to providers **without a daily cap** (NVIDIA, Kilo,
+  Cloudflare…), so scarce quota is never burned on a request that will be thrown away.
+- **Quota is rechecked on every attempt.** After a 429 from a provider with an
+  account-wide quota (Kilo, LLM7, OpenRouter…) its other models are skipped in that same
+  request, instead of trying them and spending another request on the same error.
+- **A provider that is down is not retried.** A network error, or two server errors from
+  the same provider within one request, remove it from the rest of that chain.
 - **A provider that does not support streaming** does not get a failure for it. Measuring
   TTFT is our own extra (see [Always measuring TTFT](#always-measuring-ttft)): if it
   rejects it, the same model is retried without chunking and it is recorded so it is never
@@ -727,8 +761,8 @@ requests are kept, so the database does not grow unchecked.
 
 At startup, FreeRouter measures **every** model with the same prompt (an answer of about a
 hundred words) read as a stream, and stores TTFT and tok/s. Without that initial
-measurement the router would rank almost purely by quality for quite a while, because a
-model with no data sits in the middle of the speed scale: neither advantage nor penalty.
+measurement the router would rank almost purely by quality for quite a while: a model
+with no data only has its provider's typical speed, and for a new provider not even that.
 
 It triggers by itself at two moments: at startup and **when a provider is connected**. The
 second matters more than it seems: periodic probing measures one model every two minutes,
@@ -788,7 +822,23 @@ finished. Also limiting it to two per provider protected nothing (quotas are alr
 bottleneck for everything: on a fresh install, NVIDIA brings 68 models and took 393 s while
 the rest finished in 90 s with four slots left idle.
 
-**First-token deadline.** On top of the 2-minute total cap there is a 25 s deadline for the
+**Daily cap on automatic requests.** Probes, calibration and key revalidations can never
+eat the quota you need for real work. Each provider has a daily cap on automatic
+requests: 15 % of its daily quota (minimum 2), 150 if it has no daily cap, or whatever the
+catalogue sets with `autoBudget` for providers that count tokens, neurons or weekly
+allowances (Kilo 60, Cloudflare 40, Runcrate and Gonka 10). Once the cap is reached that
+provider is not probed again until the next day (UTC), even if you ask for a
+recalibration. The dashboard shows how many each provider has used today, for example
+`3/7 automáticas hoy`. A probe that gets a 429 now also respects the penalty like any other
+request: before it was retried every minute, and on OpenRouter each retry burned one of
+the 50 daily requests.
+
+**Unmeasured models go first.** A model used with short answers had TTFT but no tok/s,
+and since it had just answered fine it was not probed again for hours (days on
+OpenRouter). It stayed "unmeasured" indefinitely. Now any model missing either
+measurement is probed in the next sweep, in quality order and within the daily cap.
+
+**First-token deadline.** On top of the 2-minute total cap there is a 15 s deadline for the
 model to *start*. A model that emits nothing in that time will never be chosen (the speed score is already zero past 10 s of TTFT), so waiting two minutes for it only recorded what
 was already known: four dead NVIDIA models were eating 480 s of the provider's 786 s. As
 soon as the first token arrives the deadline is cancelled and the total cap applies, so a
