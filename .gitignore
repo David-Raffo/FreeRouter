@@ -9,7 +9,6 @@ dist/
 data/
 
 # Configuración local de herramientas
-.claude/
 .DS_Store
 *.tsbuildinfo
 
