@@ -80,6 +80,28 @@ export function deleteProviderKey(providerId: ProviderId): void {
   getDb().prepare('DELETE FROM provider_keys WHERE provider_id = ?').run(providerId);
 }
 
+export function forgetRetiredProviders(knownIds: ProviderId[]): string[] {
+  const db = getDb();
+  const known = new Set(knownIds);
+  const stored = (
+    db
+      .prepare('SELECT provider_id FROM provider_keys UNION SELECT provider_id FROM models UNION SELECT provider_id FROM health')
+      .all() as Array<{ provider_id: string }>
+  ).map((row) => row.provider_id);
+  const retired = stored.filter((id) => !known.has(id));
+  if (retired.length === 0) return [];
+
+  const wipe = db.transaction((ids: string[]) => {
+    for (const id of ids) {
+      db.prepare('DELETE FROM provider_keys WHERE provider_id = ?').run(id);
+      db.prepare('DELETE FROM models WHERE provider_id = ?').run(id);
+      db.prepare('DELETE FROM health WHERE provider_id = ?').run(id);
+    }
+  });
+  wipe(retired);
+  return retired;
+}
+
 // ---------------------------------------------------------------------------- modelos
 
 /** Reemplaza el catálogo de modelos de un proveedor, conservando el flag `enabled`. */

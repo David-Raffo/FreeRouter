@@ -23,7 +23,7 @@ import { authDisabled, configurationProblem } from './auth.js';
 import { registerAdminRoutes } from './routes/admin.js';
 import { registerAuthGuard, registerAuthRoutes } from './routes/auth.js';
 import { registerV1Routes } from './routes/v1.js';
-import { pruneOldUsage, retireMissingModels } from './store.js';
+import { forgetRetiredProviders, pruneOldUsage, retireMissingModels } from './store.js';
 
 const PORT = Number(process.env.FREEROUTER_PORT ?? 8787);
 const HOST = process.env.FREEROUTER_HOST ?? '127.0.0.1';
@@ -53,6 +53,8 @@ export async function buildServer() {
 
   getDb();
   pruneOldUsage();
+  const olvidados = forgetRetiredProviders(allProviders().map((provider) => provider.id));
+  if (olvidados.length > 0) app.log.info({ olvidados }, 'Proveedores retirados del catálogo, borradas sus claves y modelos');
   const retirados = retireMissingModels();
   if (retirados > 0) app.log.info({ retirados }, 'Modelos anunciados pero no servidos, apartados del enrutado');
 

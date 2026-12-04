@@ -3,7 +3,8 @@
     "note": "Catálogo de proveedores. Todos exponen una API compatible con OpenAI, así que aquí solo hacen falta datos: URL, formato de clave y límites. Los pocos que necesitan lógica propia (leer cabeceras de cuota, consultar la cuenta) la añaden en src/providers/overrides.ts.",
     "limitsNote": "`defaultLimits` es solo la SEMILLA. En runtime se corrige con las cabeceras que manda el proveedor y con los 429 que devuelve, así que un valor conservador nunca hace daño: como mucho se aprovecha menos cuota de la disponible hasta que el proveedor informe de la real.",
     "verificationNote": "`verifiedOn` indica cuándo se comprobó CONTRA EL PROVEEDOR que la URL responde y el listado de modelos funciona. Los límites concretos cambian con frecuencia y no todos están publicados; los que no se han podido confirmar van marcados en `freeTier.note`.",
-    "checkedOn": "2026-09-04"
+    "checkedOn": "2026-12-04",
+    "retiredNote": "Retirados el 2026-12-04 por dejar de ofrecer uso gratuito renovable: Cerebras (solo trial de 5 $ con tarjeta), Ollama Cloud (sin plan gratuito desde el 31-08-2026), OpenCode Zen (desde el 17-09-2026 sus modelos gratuitos solo atienden a su propio cliente), Mistral (desde noviembre de 2026 el plan gratuito no incluye API), Scaleway y Alibaba DashScope (créditos de bienvenida que se agotan; Scaleway factura a partir del token 1.000.001), Hugging Face (eliminó el crédito mensual gratuito el 15-10-2026) y Novita (sin modelos a precio cero)."
   },
   "providers": [
     {
@@ -22,33 +23,11 @@
       },
       "freeTier": {
         "renewing": true,
-        "note": "Tier gratuito con límites por minuto y por día que se renuevan solos. No pide tarjeta. Es el único de la lista que informa de su cuota real en cabeceras, así que sus límites se aprenden en caliente."
+        "note": "Tier gratuito con límites por minuto y por día que se renuevan solos. No pide tarjeta. Es el único de la lista que informa de su cuota real en cabeceras, así que sus límites se aprenden en caliente. En 2026 ha recortado el tier varias veces y ha sacado los Llama del plan gratuito; se ha anunciado otro recorte a 10 req/min y 100 req/día a partir del 14-12-2026, que el router recogerá solo por las cabeceras."
       },
       "freeOnly": false,
       "streamUsage": true,
       "defaultContext": 8192,
-      "verifiedOn": "2026-09-04"
-    },
-    {
-      "id": "cerebras",
-      "label": "Cerebras",
-      "baseUrl": "https://api.cerebras.ai/v1",
-      "keyHint": "csk-…",
-      "consoleUrl": "https://cloud.cerebras.ai/platform/",
-      "failoverRank": 1,
-      "quotaScope": "model",
-      "defaultLimits": {
-        "rpm": 5,
-        "tpm": 30000,
-        "rpd": null,
-        "tpd": 1000000
-      },
-      "freeTier": {
-        "renewing": false,
-        "note": "Cerebras retiró su tier gratuito el 17 de agosto de 2026. Ahora es un trial de 5 $ en créditos que caducan a los 30 días y exige método de pago verificado; al agotarse la API responde 402. Solo conéctalo si tienes créditos y aceptas que puede facturarte."
-      },
-      "freeOnly": false,
-      "defaultContext": 32768,
       "verifiedOn": "2026-09-04"
     },
     {
@@ -67,7 +46,7 @@
       },
       "freeTier": {
         "renewing": true,
-        "note": "Catálogo alojado gratuito para prototipar, sin tarjeta: basta una cuenta del programa de desarrolladores. El límite ronda las 40 peticiones/minuto y depende del modelo y del tráfico general, así que puede variar."
+        "note": "Catálogo alojado gratuito para prototipar, sin tarjeta: basta una cuenta del programa de desarrolladores. No hay créditos que se agoten desde 2025: el límite ronda las 40 peticiones/minuto, depende del modelo y del tráfico general y NVIDIA no lo publica. Es para desarrollo y pruebas; el uso en producción exige licencia NVIDIA AI Enterprise."
       },
       "freeOnly": false,
       "publicModelList": true,
@@ -91,12 +70,15 @@
       },
       "freeTier": {
         "renewing": true,
-        "note": "Tier gratuito sin tarjeta, con visión y tool use. Los límites varían por modelo y región (del orden de 10-15 req/min y cientos de peticiones al día), y Google los publica por cuenta en AI Studio en vez de en la documentación. IMPORTANTE: en el tier gratuito Google puede usar tus entradas para entrenar sus modelos."
+        "note": "Tier gratuito sin tarjeta, con visión y tool use, solo para los modelos Flash, Flash-Lite y Gemma: los Pro dejaron de ser gratuitos en abril de 2026 y responden «limit 0», por eso se excluyen. Los límites son por proyecto, no por clave, y Google ya no los publica en la documentación sino en AI Studio. Activar la facturación en el proyecto elimina el tier gratuito. IMPORTANTE: en el tier gratuito Google puede usar tus entradas para entrenar sus modelos."
       },
       "freeOnly": false,
       "defaultContext": 1048576,
       "warning": "En el tier gratuito de Google AI Studio tus prompts pueden usarse para entrenar sus modelos. No lo uses para nada sensible.",
-      "verifiedOn": "2026-09-04"
+      "verifiedOn": "2026-09-04",
+      "excludePatterns": [
+        "gemini-[0-9.]+-pro"
+      ]
     },
     {
       "id": "sambanova",
@@ -115,35 +97,11 @@
       },
       "freeTier": {
         "renewing": true,
-        "note": "Cuota de desarrollador pequeña, suficiente para uso ligero. SambaNova no publica los límites exactos del tier gratuito, así que la semilla es conservadora y se corregirá con los 429 que devuelva."
+        "note": "Cuota de desarrollador pequeña (del orden de 20 peticiones por minuto y por día y modelo según terceros). Ojo: desde agosto de 2026 su propia documentación se contradice sobre si hace falta registrar un método de pago para usar la API. SambaNova no publica los límites exactos, así que la semilla es conservadora y se corregirá con los 429 que devuelva."
       },
       "freeOnly": false,
       "publicModelList": true,
       "defaultContext": 16384,
-      "verifiedOn": "2026-09-04"
-    },
-    {
-      "id": "ollama",
-      "label": "Ollama Cloud",
-      "baseUrl": "https://ollama.com/v1",
-      "keyHint": "…",
-      "consoleUrl": "https://ollama.com/settings/keys",
-      "failoverRank": 4,
-      "quotaScope": "account",
-      "rateLimitPenaltyFactor": 2,
-      "defaultLimits": {
-        "rpm": 20,
-        "tpm": null,
-        "rpd": null,
-        "tpd": null
-      },
-      "freeTier": {
-        "renewing": true,
-        "note": "Uso gratuito en la nube con límites por sesión y semanales que Ollama no detalla públicamente. La semilla es conservadora."
-      },
-      "freeOnly": false,
-      "publicModelList": true,
-      "defaultContext": 32768,
       "verifiedOn": "2026-09-04"
     },
     {
@@ -172,121 +130,30 @@
       "verifiedOn": "2026-09-05"
     },
     {
-      "id": "opencode",
-      "label": "OpenCode Zen",
-      "baseUrl": "https://opencode.ai/zen/v1",
-      "keyHint": "…",
-      "consoleUrl": "https://opencode.ai/auth",
-      "failoverRank": 4,
-      "quotaScope": "account",
-      "rateLimitPenaltyFactor": 2,
-      "defaultLimits": {
-        "rpm": 20,
-        "tpm": null,
-        "rpd": null,
-        "tpd": null
-      },
-      "freeTier": {
-        "renewing": true,
-        "note": "Pasarela de modelos de OpenCode. Su catálogo mezcla decenas de modelos de PAGO (Claude, GPT, Gemini) con unos pocos gratuitos marcados como tales, así que solo se enrutan estos últimos. OpenCode no publica los límites del tramo gratuito y advierte de que esos modelos están disponibles «por tiempo limitado» mientras recogen opiniones."
-      },
-      "freeOnly": true,
-      "publicModelList": true,
-      "modelsDevKey": "opencode",
-      "streamUsage": true,
-      "defaultContext": 128000,
-      "warning": "Algunos modelos gratuitos de OpenCode Zen permiten que tus datos se usen para entrenar (Nemotron 3 Ultra Free lo dice explícitamente). No lo uses para nada sensible.",
-      "verifiedOn": "2026-09-05"
-    },
-    {
-      "id": "mistral",
-      "label": "Mistral La Plateforme",
-      "baseUrl": "https://api.mistral.ai/v1",
-      "keyHint": "…",
-      "consoleUrl": "https://console.mistral.ai/api-keys",
-      "failoverRank": 5,
-      "quotaScope": "account",
-      "defaultLimits": {
-        "rpm": 30,
-        "tpm": 500000,
-        "rpd": 2000,
-        "tpd": null
-      },
-      "freeTier": {
-        "renewing": true,
-        "note": "El plan Experiment da acceso gratuito para evaluación. Cubre también Codestral, que comparte la misma clave."
-      },
-      "freeOnly": false,
-      "defaultContext": 32768,
-      "verifiedOn": "2026-09-04"
-    },
-    {
-      "id": "scaleway",
-      "label": "Scaleway",
-      "baseUrl": "https://api.scaleway.ai/v1",
-      "keyHint": "…",
-      "consoleUrl": "https://console.scaleway.com/generative-api/models",
-      "failoverRank": 5,
-      "quotaScope": "account",
-      "defaultLimits": {
-        "rpm": 20,
-        "tpm": null,
-        "rpd": null,
-        "tpd": null
-      },
-      "freeTier": {
-        "renewing": false,
-        "note": "Scaleway regala un millón de tokens de bienvenida. Es un crédito que se agota, no una cuota que se renueve: cuando se acabe, las peticiones pasan a facturarse."
-      },
-      "freeOnly": false,
-      "defaultContext": 32768,
-      "verifiedOn": "2026-09-04"
-    },
-    {
       "id": "ovh",
       "label": "OVHcloud AI Endpoints",
       "baseUrl": "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
-      "keyHint": "…",
+      "keyHint": "(déjalo vacío — con clave se factura)",
       "consoleUrl": "https://endpoints.ai.cloud.ovh.net/",
       "failoverRank": 5,
-      "quotaScope": "account",
+      "quotaScope": "model",
       "rateLimitPenaltyFactor": 2,
       "defaultLimits": {
-        "rpm": 60,
+        "rpm": 2,
         "tpm": null,
         "rpd": null,
         "tpd": null
       },
       "freeTier": {
         "renewing": true,
-        "note": "Sin clave son 2 peticiones por minuto y por IP; con una clave gratuita el límite sube bastante. OVH no publica la cifra exacta del tier con clave, así que la semilla es conservadora."
+        "note": "Gratis solo SIN clave: 2 peticiones por minuto, por IP y por modelo, sin registro. Con una clave el límite sube a 400/min pero las peticiones pasan a pago por uso contra tu proyecto de Public Cloud, así que aquí se conecta con el campo vacío. Varios modelos (Mistral Small 3.2, Mistral Nemo) llegaron a fin de vida el 04-11-2026."
       },
       "freeOnly": false,
       "publicModelList": true,
       "defaultContext": 32768,
-      "verifiedOn": "2026-09-04"
-    },
-    {
-      "id": "dashscope",
-      "label": "Alibaba DashScope",
-      "baseUrl": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
-      "keyHint": "sk-…",
-      "consoleUrl": "https://bailian.console.alibabacloud.com/",
-      "failoverRank": 5,
-      "quotaScope": "account",
-      "defaultLimits": {
-        "rpm": 20,
-        "tpm": null,
-        "rpd": null,
-        "tpd": null
-      },
-      "freeTier": {
-        "renewing": false,
-        "note": "Un millón de tokens gratis por modelo, válidos 90 días desde la activación (región de Singapur). Es un crédito con caducidad, no una cuota que se renueve."
-      },
-      "freeOnly": false,
-      "defaultContext": 32768,
-      "verifiedOn": "2026-09-04"
+      "verifiedOn": "2026-09-04",
+      "keyOptional": true,
+      "warning": "Conecta OVHcloud con el campo de clave VACÍO. Si pegas una clave de AI Endpoints, las peticiones se facturan a tu proyecto de Public Cloud."
     },
     {
       "id": "zai",
@@ -305,11 +172,11 @@
       },
       "freeTier": {
         "renewing": true,
-        "note": "Solo los modelos Flash son gratuitos; el resto se factura. Z.AI no publica los límites del tier gratuito."
+        "note": "Solo GLM-4.7-Flash, GLM-4.5-Flash (retirada anunciada; redirige a 4.7-Flash) y GLM-4.6V-Flash son gratuitos, con 1 petición simultánea. El sufijo «flash» ya no basta: GLM-5.3-Flash se factura, por eso se admiten los tres ids exactos y nada más. Z.AI no publica más límites del tier gratuito."
       },
       "freeOnly": false,
       "excludePatterns": [
-        "^(?!.*flash).*$"
+        "^(?!glm-4\\.(5|6v|7)-flash$).*$"
       ],
       "defaultContext": 128000,
       "verifiedOn": "2026-09-04"
@@ -330,7 +197,7 @@
       },
       "freeTier": {
         "renewing": true,
-        "note": "Unos pocos modelos a precio cero con un límite por minuto alto. El registro exige verificación por SMS."
+        "note": "Unos pocos modelos a precio cero con un límite por minuto alto; el conjunto de modelos gratuitos rota. Desde el 15-05-2026 exigen verificación de identidad para usar los gratuitos (con documentos chinos; desde fuera hay que pedirlo a soporte) y según terceros el tier gratuito no se ofrece en la UE, Reino Unido ni Suiza."
       },
       "freeOnly": true,
       "defaultContext": 32768,
@@ -353,7 +220,7 @@
       },
       "freeTier": {
         "renewing": true,
-        "note": "Tier gratuito COMPARTIDO entre todos los usuarios. Medido el 2026-09-05: a una petición cada 2 s responden 8 de 10, y a una cada 4 s solo 2 de 10 — ir más despacio no ayuda porque no es un límite por cliente sino contención con el resto de usuarios, así que los 429 llegan a rachas y son inevitables. El router los trata como cualquier otro rechazo: espera lo que pida el proveedor y sigue por otro. Su campo `pricing` es el precio de referencia del modelo original, no lo que te cobra a ti, por eso aquí no se filtra por precio. Los modelos marcados `usage_based_only` exigen cuenta con saldo."
+        "note": "Tier gratuito COMPARTIDO entre todos los usuarios y sin garantías: desde octubre de 2026 su documentación ya no describe el tier gratuito ni publica límites, pero sin clave siguen respondiendo los modelos «turbo» (comprobado por terceros a diario hasta noviembre de 2026). Puede desaparecer sin aviso. Los 429 llegan a rachas porque es contención con el resto de usuarios, no un límite por cliente; el router espera lo que pida el proveedor y sigue por otro. Su campo `pricing` es el precio de referencia del modelo original, no lo que te cobra a ti, por eso aquí no se filtra por precio. Los modelos marcados `usage_based_only` exigen cuenta con saldo."
       },
       "freeOnly": false,
       "publicModelList": true,
@@ -377,34 +244,13 @@
       },
       "freeTier": {
         "renewing": true,
-        "note": "Enrutador con unas 200 peticiones/día gratis sin tarjeta. Su catálogo mezcla cientos de modelos de pago con unos pocos a precio cero, así que solo se enrutan estos últimos."
+        "note": "Enrutador con 200 peticiones/día y 20/min gratis sin tarjeta, compartidas entre todos los modelos gratuitos (1.000/día si la cuenta ha comprado 10 $ de crédito). Su catálogo mezcla cientos de modelos de pago con una docena a precio cero, así que solo se enrutan estos últimos."
       },
       "freeOnly": true,
       "publicModelList": true,
       "defaultContext": 32768,
-      "verifiedOn": "2026-09-04"
-    },
-    {
-      "id": "novita",
-      "label": "Novita AI",
-      "baseUrl": "https://api.novita.ai/v3/openai",
-      "keyHint": "sk_…",
-      "consoleUrl": "https://novita.ai/settings/key-management",
-      "failoverRank": 9,
-      "quotaScope": "account",
-      "defaultLimits": {
-        "rpm": 20,
-        "tpm": null,
-        "rpd": null,
-        "tpd": null
-      },
-      "freeTier": {
-        "renewing": false,
-        "note": "Novita no mantiene modelos a precio cero de forma estable. Se incluye por si aparecen: solo se enrutará lo que su API declare a coste cero, y si no hay nada la conexión lo dirá."
-      },
-      "freeOnly": true,
-      "defaultContext": 32768,
-      "verifiedOn": "2026-09-04"
+      "verifiedOn": "2026-09-04",
+      "warning": "Los modelos gratuitos de NVIDIA y Poolside en Requesty (Nemotron, Laguna…) guardan tus entradas 30 días y las usan para entrenar. No lo uses para nada sensible."
     },
     {
       "id": "openrouter",
@@ -436,7 +282,8 @@
         "^openrouter/(free|auto)$"
       ],
       "defaultContext": 8192,
-      "verifiedOn": "2026-09-04"
+      "verifiedOn": "2026-09-04",
+      "warning": "Algunos proveedores de los modelos :free de OpenRouter registran prompts y respuestas y pueden usarlos para entrenar. No lo uses para nada sensible."
     },
     {
       "id": "pollinations",
@@ -484,29 +331,6 @@
       "verifiedOn": "2026-09-06"
     },
     {
-      "id": "huggingface",
-      "label": "Hugging Face Inference Providers",
-      "baseUrl": "https://router.huggingface.co/v1",
-      "keyHint": "hf_…",
-      "consoleUrl": "https://huggingface.co/settings/tokens",
-      "failoverRank": 9,
-      "quotaScope": "account",
-      "defaultLimits": {
-        "rpm": 30,
-        "tpm": null,
-        "rpd": null,
-        "tpd": null
-      },
-      "freeTier": {
-        "renewing": true,
-        "note": "0,10 $ al mes en creditos que se renuevan solos y se aplican antes de cualquier cobro. Es poco: da para unas pocas peticiones diarias en modelos baratos, asi que va casi al final de la cadena. Enruta a otros proveedores por debajo, y el precio y el contexto viven dentro de un array `providers` por modelo que este catalogo no sabe leer, de modo que se usa el contexto por defecto y no se detecta tool use. Si se agota el credito, las peticiones fallan hasta el mes siguiente salvo que compres mas."
-      },
-      "freeOnly": false,
-      "publicModelList": true,
-      "defaultContext": 32768,
-      "verifiedOn": "2026-09-06"
-    },
-    {
       "id": "modelscope",
       "label": "ModelScope (Alibaba)",
       "baseUrl": "https://api-inference.modelscope.cn/v1",
@@ -523,7 +347,7 @@
       },
       "freeTier": {
         "renewing": true,
-        "note": "2.000 llamadas al dia por cuenta, contadas entre todos los modelos, que se reinician cada 24 h sin acumular. Es mas de lo que da Groq. Encima hay un tope por modelo, entre 200 y 500 al dia segun disponibilidad, que no se puede expresar en este catalogo: aqui se declara el de cuenta, que es el que manda casi siempre, y el del modelo aparece como 429 y lo absorbe el castigo creciente. Su listado publico devuelve 50 modelos con metadatos minimos —solo id— asi que se usa el contexto por defecto. Registro en modelscope.cn, plataforma china: la latencia desde Europa es peor que la de un proveedor local."
+        "note": "2.000 llamadas al dia por cuenta, contadas entre todos los modelos, que se reinician cada 24 h sin acumular. Es mas de lo que da Groq. Encima hay un tope por modelo, entre 200 y 500 al dia segun disponibilidad, que no se puede expresar en este catalogo: aqui se declara el de cuenta, que es el que manda casi siempre, y el del modelo aparece como 429 y lo absorbe el castigo creciente. Su listado publico devuelve 50 modelos con metadatos minimos —solo id— asi que se usa el contexto por defecto. Registro en modelscope.cn con cuenta de Alibaba Cloud vinculada y verificación de identidad; plataforma china: la latencia desde Europa es peor que la de un proveedor local."
       },
       "freeOnly": false,
       "publicModelList": true,
@@ -540,14 +364,14 @@
       "quotaScope": "account",
       "rateLimitPenaltyFactor": 2,
       "defaultLimits": {
-        "rpm": 15,
+        "rpm": 10,
         "tpm": null,
-        "rpd": null,
+        "rpd": 50,
         "tpd": null
       },
       "freeTier": {
         "renewing": true,
-        "note": "Agregador al estilo OpenRouter con modelos a precio cero de verdad: no tocan saldo ni piden tarjeta, y su documentacion dice que la asignacion no se agota, que el limite es por tasa de peticiones y no por cuota. Como no publican esa tasa, el 15/min de aqui es una estimacion conservadora y el castigo va al doble: el 429 es la unica senal que tenemos. Su listado devuelve 194 modelos SIN campo de precio, mezclando Claude y GPT de pago con los gratuitos, asi que se filtra por el sufijo del id. Al 2026-09-06 quedan tres modelos gratis mas el alias orcarouter/free, que reparte entre ellos por dificultad."
+        "note": "Agregador al estilo OpenRouter con modelos a precio cero que no tocan saldo ni piden tarjeta. Según terceros, una cuenta que nunca ha recargado tiene unas 10 peticiones/minuto y 50 al día, y la capacidad gratuita es «best effort»: a veces responde que no hay capacidad. Su listado devuelve modelos SIN campo de precio, mezclando Claude y GPT de pago con los gratuitos, así que se filtra por el sufijo del id: quitar «-free» pasa a facturar. A finales de 2026 los gratuitos son DeepSeek V4/V4.1 Flash, GLM 5.3 Flash, Tencent Hy3/Hy4 preview y el alias orcarouter/free, que reparte entre ellos por dificultad."
       },
       "freeOnly": false,
       "freeIdPattern": "(-free$|:free$|^orcarouter/free$)",
@@ -572,12 +396,84 @@
       },
       "freeTier": {
         "renewing": true,
-        "note": "Agregador con dos modelos a precio cero al 2026-09-06: z-ai/glm-5.3-free y nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free. No publican limites por ningun lado, asi que el 10/min es una estimacion prudente y el castigo va al doble. Su listado exige clave, de modo que no se puede comprobar el precio antes de enrutar: por eso solo pasan los ids con sufijo de gratuito, que es lo que evita facturar sin querer. Ellos mismos avisan de que la capacidad gratuita es limitada y no garantizan estabilidad ni concurrencia."
+        "note": "Agregador con modelos gratuitos de temporada: GLM 5.3 dejó de ser gratis en noviembre de 2026 y a finales de mes el único con sufijo de gratuito era deepseek/deepseek-v4.1-flash-1017-free. No publican límites por ningún lado, así que el 10/min es una estimación prudente y el castigo va al doble. Su listado exige clave, de modo que no se puede comprobar el precio antes de enrutar: por eso solo pasan los ids con sufijo de gratuito, que es lo que evita facturar sin querer. Ellos mismos avisan de que la capacidad gratuita es limitada y no garantizan estabilidad."
       },
       "freeOnly": false,
       "freeIdPattern": "(-free$|:free$)",
       "defaultContext": 32768,
       "verifiedOn": "2026-09-06"
+    },
+    {
+      "id": "kilo",
+      "label": "Kilo Gateway",
+      "baseUrl": "https://api.kilo.ai/api/gateway",
+      "keyHint": "(opcional — funciona sin clave)",
+      "consoleUrl": "https://kilo.ai/",
+      "failoverRank": 7,
+      "quotaScope": "account",
+      "rateLimitPenaltyFactor": 2,
+      "defaultLimits": {
+        "rpm": 3,
+        "tpm": null,
+        "rpd": null,
+        "tpd": null
+      },
+      "freeTier": {
+        "renewing": true,
+        "note": "Pasarela de Kilo Code con modelos «:free» que se pueden usar sin clave ni registro: 200 peticiones por hora y por IP, de ahí el 3/min (este catálogo no tiene ventana horaria y 3/min se queda por debajo de 200/h). El conjunto rota a menudo (Nemotron 3 Ultra, Nemotron 3.5, kilo-auto/free…). Solo pasan los ids con sufijo de gratuito y el alias kilo-auto/free, así que una cuenta con saldo no se factura por error."
+      },
+      "freeOnly": false,
+      "freeIdPattern": "(:free$|^kilo-auto/free$)",
+      "publicModelList": true,
+      "keyOptional": true,
+      "defaultContext": 32768,
+      "warning": "Algunos modelos gratuitos de Kilo, y el alias kilo-auto/free, pueden pasar por proveedores que registran prompts y respuestas; los de NVIDIA son de uso de prueba. No lo uses para nada sensible."
+    },
+    {
+      "id": "runcrate",
+      "label": "Runcrate",
+      "baseUrl": "https://api.runcrate.ai/v1",
+      "keyHint": "clave de Runcrate",
+      "consoleUrl": "https://www.runcrate.ai/",
+      "failoverRank": 8,
+      "quotaScope": "account",
+      "rateLimitPenaltyFactor": 2,
+      "defaultLimits": {
+        "rpm": 10,
+        "tpm": null,
+        "rpd": null,
+        "tpd": null
+      },
+      "freeTier": {
+        "renewing": true,
+        "note": "Asignación semanal gratuita en cinco modelos abiertos (DeepSeek V4.1 Flash, GLM 5.3 Flash, GLM 5.3, Qwen3.8 Flash y gpt-oss-120b) si te registras con una cuenta de GitHub de más de 30 días; con Google piden tarjeta. Se reinicia los lunes a las 00:00 UTC y no publican la cantidad, así que la semilla es una estimación prudente. Solo se enrutan esos cinco ids."
+      },
+      "freeOnly": false,
+      "freeIdPattern": "^(deepseek-ai/deepseek-v4\\.1-flash|zai-org/glm-5\\.3-flash|zai-org/glm-5\\.3|qwen/qwen3\\.8-flash|openai/gpt-oss-120b)$",
+      "defaultContext": 32768,
+      "warning": "Si añades saldo a tu espacio de Runcrate, al agotarse la asignación semanal las peticiones pasan a cobrarse. Sin saldo, simplemente fallan hasta el lunes."
+    },
+    {
+      "id": "gonka",
+      "label": "Gonka Broker",
+      "baseUrl": "https://proxy.gonkabroker.com/v1",
+      "keyHint": "gnk-prx-…",
+      "consoleUrl": "https://gonkabroker.com/",
+      "failoverRank": 8,
+      "quotaScope": "account",
+      "rateLimitPenaltyFactor": 2,
+      "defaultLimits": {
+        "rpm": 6,
+        "tpm": null,
+        "rpd": null,
+        "tpd": null
+      },
+      "freeTier": {
+        "renewing": true,
+        "note": "Concesión mensual gratuita sin tarjeta, de al menos un millón de tokens del modelo más caro del catálogo, que se renueva el día 1 de cada mes y no se acumula. Exige verificar un móvil real (no VoIP) por SMS, una concesión por número. Las peticiones pagadas con la concesión tienen tope por minuto (unas 6/min según terceros). El catálogo rota por votación de la red (MiniMax M2.7, DeepSeek V4 Flash, GLM 5.3 Flash)."
+      },
+      "freeOnly": false,
+      "defaultContext": 32768
     }
   ]
 }

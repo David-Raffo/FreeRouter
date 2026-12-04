@@ -2,7 +2,7 @@
 
 [English](README.md) · **Español**
 
-**Un solo endpoint compatible con OpenAI por delante de 24 proveedores de inferencia
+**Un solo endpoint compatible con OpenAI por delante de 19 proveedores de inferencia
 gratuita.** Tú pones las claves. Él decide qué modelo usar en cada petición, respeta las
 cuotas de cada proveedor para no provocar 429 y hace failover cuando alguno falla.
 
@@ -43,8 +43,8 @@ son failovers que el cliente no llegó a notar.
 ![Proveedores](docs/capturas/proveedores.png)
 
 Se pegan las claves y ya está. Cada tarjeta trae los límites reales de ese proveedor y
-avisa de lo que conviene saber antes de conectarlo: que Cerebras dejó de tener tier
-gratuito, o que Google puede usar tus prompts para entrenar.
+avisa de lo que conviene saber antes de conectarlo: que OVH factura si le pones
+clave, o que Google puede usar tus prompts para entrenar.
 
 ![Creación de una API key](docs/capturas/api-keys.png)
 
@@ -295,7 +295,6 @@ que el 429 se evita antes de provocarlo en vez de reaccionar a él.
 | Proveedor  | Límites (semilla)                       | Ámbito     | Cómo se corrige en runtime   |
 | ---------- | --------------------------------------- | ---------- | ---------------------------- |
 | Groq       | 30 req/min · 1.000 req/día · 8K tok/min | por modelo | cabeceras `x-ratelimit-*`    |
-| Cerebras   | 5 req/min · 30K tok/min · 1M tok/día    | por modelo | contadores locales           |
 | OpenRouter | 20 req/min · 50 o 1.000 req/día         | por cuenta | `GET /api/v1/key` al validar |
 
 ### Cuando el 429 llega de todos modos
@@ -324,8 +323,8 @@ subirlo:
 
 - **Reintentar sale caro.** OpenRouter va a 4: un fallo suyo tarda siete veces más que
   uno de Groq y encima gasta una de las 50 peticiones diarias.
-- **No conocemos el límite.** Siete proveedores no lo publican (SambaNova, OpenCode, OVH,
-  Z.AI, LLM7, Ollama) o tienen uno que no cabe en este catálogo (el tope por modelo de
+- **No conocemos el límite.** Varios proveedores no lo publican (SambaNova, OVH, Z.AI,
+  LLM7, Kilo, Runcrate, Gonka) o tienen uno que no cabe en este catálogo (el tope por modelo de
   ModelScope). Ahí la cuota preventiva es una conjetura y el 429 es la única señal real:
   llegar a él ya significa que la estimación falló, así que van a 2. Con Groq no hace
   falta, porque publica su cuota en cabeceras y el 429 se evita antes de provocarlo.
@@ -355,33 +354,34 @@ cuenta) la aportan en `src/providers/overrides.ts`.
 
 | Proveedor | Cuota gratuita | Notas |
 | --------- | -------------- | ----- |
-| **Groq** | 30 req/min · 1.000 req/día, renovable | El único que publica su cuota en cabeceras |
-| **NVIDIA NIM** | ~40 req/min, sin tarjeta | Catálogo grande para prototipar |
-| **Google AI Studio** | 10-15 req/min, varía por modelo | ⚠️ Tus prompts pueden usarse para entrenar |
-| **SambaNova** | Cuota de desarrollador pequeña | Límites no publicados |
-| **Ollama Cloud** | Límites por sesión y semana | No publicados |
+| **Groq** | 30 req/min · 1.000 req/día, renovable | El único que publica su cuota en cabeceras. Anunciado un recorte a 10 req/min y 100 req/día desde el 14-12-2026 |
+| **NVIDIA NIM** | ~40 req/min, sin tarjeta | Catálogo grande para prototipar, no para producción |
+| **Google AI Studio** | Solo Flash, Flash-Lite y Gemma; límites por proyecto | ⚠️ Tus prompts pueden usarse para entrenar. Los Pro ya no son gratis |
+| **SambaNova** | Cuota de desarrollador pequeña | Límites no publicados. Puede pedir método de pago |
 | **Cloudflare Workers AI** | 10.000 neuronas/día, reinicio a las 00:00 UTC | Credencial en dos partes: `idDeCuenta:token` |
-| **Mistral** | Plan Experiment gratuito | Incluye Codestral con la misma clave |
-| **OVHcloud** | 2 req/min sin clave, más con ella | |
-| **Z.AI** | Solo modelos Flash | El resto se factura |
-| **SiliconFlow** | Modelos a precio cero | Registro con SMS |
-| **LLM7** | Tier compartido, **sin clave** | Se conecta con el campo vacío |
-| **OpenCode Zen** | Unos pocos modelos gratuitos | ⚠️ Algunos permiten usar tus datos para entrenar |
-| **Requesty** | ~200 req/día | Solo se enrutan sus modelos a precio cero |
+| **OVHcloud** | 2 req/min por modelo, **sin clave** | ⚠️ Con clave factura: se conecta con el campo vacío |
+| **Z.AI** | GLM-4.7-Flash, GLM-4.5-Flash y GLM-4.6V-Flash | El resto se factura, GLM-5.3-Flash incluido |
+| **SiliconFlow** | Modelos a precio cero | Exige verificación de identidad. No disponible en la UE |
+| **LLM7** | Tier compartido, **sin clave** | Ya no documentan el tier gratuito: puede desaparecer sin aviso |
+| **Kilo Gateway** | 200 req/hora por IP, **sin clave** | Modelos `:free` que rotan. ⚠️ Algunos registran tus prompts |
+| **Requesty** | 200 req/día · 20 req/min | ⚠️ Sus gratuitos de NVIDIA y Poolside entrenan con tus datos |
 | **OpenRouter** | 50 req/día (1.000 con 10 $ gastados) | Los fallos también gastan cuota |
-| **ModelScope** | 2.000 req/día por cuenta, reinicio cada 24 h | Más cuota diaria que Groq. Plataforma china: peor latencia desde Europa |
-| **OrcaRouter** | Limitado por tasa, no por cuota. Sin tarjeta | 3 modelos gratis + un alias que reparte entre ellos |
-| **TokenRouter** | 2 modelos a precio cero | No publican límites. Ellos mismos avisan de que no garantizan estabilidad |
+| **ModelScope** | 2.000 req/día por cuenta, reinicio cada 24 h | Más cuota diaria que Groq. Pide verificación de identidad. Peor latencia desde Europa |
+| **OrcaRouter** | ~10 req/min · 50 req/día sin recargar | Modelos `-free` + un alias que reparte entre ellos |
+| **TokenRouter** | Un modelo a precio cero | Los gratuitos son de temporada. No publican límites |
+| **Runcrate** | Asignación semanal en 5 modelos | Registro con GitHub. ⚠️ Si añades saldo, lo que pase de la asignación se cobra |
+| **Gonka Broker** | ≥1M tokens/mes, sin tarjeta | Verificación por SMS con móvil real |
 | **Pollinations** | 12 req/min con registro gratuito | 280 modelos de texto de 394. El resto son de imagen y audio |
 | **Cohere** | 1.000 llamadas/mes · 20 req/min | Claves de prueba: evaluación, no producción |
-| **Hugging Face** | 0,10 $/mes en crédito que se renueva | Da para poco. Va casi al final de la cadena |
-| **Cerebras** | ⚠️ Ya no es gratis | Trial de 5 $ que caduca |
-| **Scaleway** | ⚠️ 1M tokens de bienvenida | Crédito que se agota |
-| **Alibaba DashScope** | ⚠️ 1M tokens/modelo, 90 días | Crédito con caducidad |
-| **Novita** | ⚠️ Sin modelos a precio cero estables | Se incluye por si aparecen |
 
-Los marcados con ⚠️ **no tienen cuota que se renueve**: son créditos que se agotan y
-luego facturan. El panel lo avisa en su tarjeta antes de que conectes la clave.
+**Retirados en diciembre de 2026** porque ya no tienen uso gratuito que se renueve:
+Cerebras (trial de 5 $ con tarjeta), Ollama Cloud (sin plan gratuito desde agosto),
+OpenCode Zen (sus modelos gratuitos solo atienden a su propio cliente desde el 17 de
+septiembre), Mistral (el plan gratuito dejó de incluir la API en noviembre), Hugging Face
+(quitó el crédito mensual en octubre), Novita (sin modelos a precio cero), y Scaleway y
+Alibaba DashScope (créditos de bienvenida que se agotan y luego facturan). Al arrancar, el
+servidor borra las claves y modelos guardados de cualquier proveedor que ya no esté en el
+catálogo.
 
 **Los tres últimos se verificaron el 2026-09-06** llamando a sus APIs, no leyendo listas.
 Merece la pena contar qué se descartó, porque casi todo lo que circula como «API gratuita»
@@ -426,15 +426,18 @@ un modelo de embeddings o a un generador de imágenes falla siempre:
   entre ellos. TokenRouter ni siquiera deja listarlos sin clave. En los dos, lo único que
   distingue a los gratuitos es el sufijo del id (`-free`, `:free`), así que solo pasan
   esos. Sin precio que comprobar, el id es la única defensa contra facturar sin querer:
-  en OrcaRouter deja 4 modelos de los 194.
+  en OrcaRouter deja 4 modelos de los 194. Kilo usa el mismo filtro, y en Runcrate el
+  patrón enumera los cinco ids exactos que entran en su asignación gratuita.
 - `model_type` cuando el proveedor lo declara. LLM7 publica 46 modelos: 37 de chat, 6 de
   vídeo y 3 de imagen. Solo entran los 37.
 - Patrones de nombre para embeddings, TTS, transcripción y clasificadores.
-- **models.dev** cuando el listado del proveedor no basta. OpenCode Zen sirve 70
-  modelos y su `/models` solo devuelve el id: sin precio no hay forma de saber cuáles
-  son gratis, y ahí dentro hay Claude, GPT y Gemini de pago. models.dev es el catálogo
+- **models.dev** cuando el listado del proveedor no basta. OpenCode Zen, mientras
+  estuvo en el catálogo, servía 70 modelos y su `/models` solo devolvía el id: sin precio
+  no había forma de saber cuáles eran gratis, y ahí dentro había Claude, GPT y Gemini de
+  pago. models.dev es el catálogo
   abierto que usa el propio OpenCode y publica precio, contexto, modalidades y tool use
-  por modelo. Cruzándolo con lo que el proveedor sirve de verdad quedan los 8 gratuitos.
+  por modelo. Cruzándolo con lo que el proveedor servía de verdad quedaban los 8
+  gratuitos. El mecanismo sigue disponible para el próximo proveedor que lo necesite.
 
   Se activa con `modelsDevKey` en el descriptor, y **solo donde sus precios reflejan el
   tier gratuito**. En los proveedores que cobran por consumo (Cloudflare y sus neuronas)
@@ -445,11 +448,11 @@ un modelo de embeddings o a un generador de imágenes falla siempre:
 
 - **Groq** y **OpenRouter** tienen cuota gratuita que se renueva sola. En OpenRouter
   además solo se enrutan los modelos con sufijo `:free` (precio 0 confirmado en su API).
-- **Cerebras ya no.** Retiró su tier gratuito el 17 de agosto de 2026: ahora es un trial
-  de 5 $ en créditos que caducan a los 30 días y exige método de pago verificado. Al
-  agotarse devuelve `402`. El panel lo avisa en su tarjeta antes de que conectes la
-  clave, y si responde 402 se marca la cuenta como no utilizable y el tráfico sigue por
-  los demás. **Conéctalo solo si aceptas que puede facturarte.**
+- **OVHcloud, LLM7 y Kilo** se usan sin clave. En OVH es obligatorio: con una clave de
+  AI Endpoints las peticiones se facturan a tu proyecto de Public Cloud.
+- **Ninguno de los que quedan funciona con créditos que se agotan.** Los que pasaron a
+  trial o a pago (Cerebras, Mistral, Scaleway…) se retiraron del catálogo en diciembre
+  de 2026; ver la lista bajo la tabla de proveedores.
 
 Los valores de `server/catalog/limits.json` son solo la semilla: mandan las cabeceras
 del proveedor. Los contadores diarios se persisten en SQLite, así que reiniciar no
@@ -568,7 +571,7 @@ atado a `127.0.0.1` y nadie más llega a esa máquina.
 
 Aprendido con tráfico real, no en teoría:
 
-- **402 Payment Required** (trial de Cerebras agotado): es un problema de cuenta, así
+- **402 Payment Required** (cuenta sin saldo o trial agotado): es un problema de cuenta, así
   que la clave se marca inválida con el motivo visible en el panel y el tráfico sigue
   por los demás. No se reintenta, porque reintentar no lo arregla.
 - **401 en un modelo concreto**: algunos modelos de OpenRouter están reservados a
@@ -586,7 +589,7 @@ Aprendido con tráfico real, no en teoría:
   perdería modelos que funcionan.
 - **Continuar la cadena**: *cualquier* error deja pasar al siguiente candidato, un 400
   incluido. En teoría un 400 es culpa de la petición y fallaría igual en todos. En la
-  práctica no lo es (OpenCode devuelve 400 con «Upstream request failed: Model is
+  práctica no lo es (OpenCode devolvía 400 con «Upstream request failed: Model is
   unavailable», que es un problema suyo disfrazado). Si todos los candidatos coinciden en
   rechazarla, entonces sí se devuelve 400 con el motivo, en vez de un 502 genérico.
 - **Un proveedor que no admite streaming** no se lleva un fallo por ello. Medir el TTFT
@@ -608,7 +611,7 @@ Los modelos desactivados automáticamente se pueden reactivar desde el panel.
   recién salidos, que son los que menos se evalúan). El resto usa estimación por
   familia, marcada como `~N` en gris en el panel. Una clave gratuita de Artificial
   Analysis amplía la cobertura.
-- **Contexto en Cerebras**: no publica el tamaño de ventana en su API. Se usa el valor
+- **Contexto en los proveedores que no lo publican** (ModelScope, Gonka, Runcrate…). Se usa el valor
   de `capabilities.json` y se corrige solo a la baja cuando un modelo rechaza una
   petición por contexto excedido.
 - **Modelos con razonamiento visible**: algunos devuelven bloques `<think>` dentro de
@@ -660,7 +663,7 @@ propio router.
 ```
 Intentos                              1,4 s perdidos antes de acertar
  1  [rate_limit]  groq/llama-3.3-70b        820 ms
- 2  [auth]        cerebras/qwen-3-32b       580 ms
+ 2  [auth]        sambanova/gpt-oss-120b    580 ms
  3  [ok]          nvidia/deepseek-v4-flash  TTFT 420 ms · 2,1 s
 ```
 
@@ -779,8 +782,8 @@ un umbral de 30 minutos hacían falta 152 mediciones por hora y se hacían 30, a
 catálogo nunca llegaba a estar al día. Ahora se comprueba cada minuto qué modelos han
 cumplido su cooldown y se miden todos juntos, con la misma concurrencia que la
 calibración. Casi siempre no toca ninguno y el barrido no hace ni una llamada: el freno
-ya no es la frecuencia del bucle sino el cooldown de cada modelo. En el catálogo completo
-de 24 proveedores salen unos 1.150 sondeos al día, menos de uno por minuto de media.
+ya no es la frecuencia del bucle sino el cooldown de cada modelo. Con el catálogo de 24
+proveedores que había al medirlo salían unos 1.150 sondeos al día, menos de uno por minuto de media.
 
 **Paralelismo.** Cada proveedor es una API distinta con su propia cuota, así que se
 miden en paralelo. Hay un tope global de 6 mediciones simultáneas, y no es arbitrario:
@@ -839,7 +842,7 @@ por la misma razón: un doble más permisivo que la realidad no prueba nada.
 .
 ├── server/                  # Node 22 · TypeScript · Fastify 5 · better-sqlite3
 │   ├── catalog/             # Datos editables a mano, sin recompilar
-│   │   ├── providers.json   #   Los 24 proveedores: URL, formato de clave, límites
+│   │   ├── providers.json   #   Los 19 proveedores: URL, formato de clave, límites
 │   │   ├── capabilities.json#   Capacidades de los que no las publican
 │   │   ├── limits.json      #   Semilla de cuotas
 │   │   └── quality.json     #   Intelligence Index cacheado

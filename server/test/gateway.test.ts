@@ -47,7 +47,7 @@ let responders: Partial<Record<ProviderId, Responder>> = {};
 
 function providerFromUrl(url: string): ProviderId | null {
   if (url.includes('api.groq.com')) return 'groq';
-  if (url.includes('api.cerebras.ai')) return 'cerebras';
+  if (url.includes('integrate.api.nvidia.com')) return 'nvidia';
   if (url.includes('openrouter.ai')) return 'openrouter';
   if (url.includes('api.llm7.io')) return 'llm7';
   return null;
@@ -61,7 +61,7 @@ function installFetchStub(): void {
 
     // `verifyAccountFailure` revalida la clave, así que el doble tiene que saber
     // responder también a los endpoints de catálogo y de cuenta. La revalidación usa el
-    // responder del proveedor, de modo que una cuenta rota (Cerebras sin saldo) también
+    // responder del proveedor, de modo que una cuenta rota (NVIDIA sin saldo) también
     // falla aquí y otra sana (LLM7 con modelos abiertos) sigue validando.
     if (url.endsWith('/models')) {
       return new Response(JSON.stringify({ data: [{ id: 'x', object: 'model', pricing: { prompt: '0', completion: '0' } }] }), {
@@ -242,17 +242,17 @@ describe('gateway', () => {
 
   it('hace failover a otro proveedor cuando el primero devuelve 429', async () => {
     seedProvider('groq', 'groq-modelo', 90, 30);
-    seedProvider('cerebras', 'cerebras-modelo', 50, 30);
+    seedProvider('nvidia', 'nvidia-modelo', 50, 30);
     responders.groq = rateLimited;
 
     const key = seedKey('calidad');
     const response = await chat(app, key);
 
     assert.equal(response.statusCode, 200);
-    assert.equal(response.headers['x-freerouter-model'], 'cerebras/cerebras-modelo');
+    assert.equal(response.headers['x-freerouter-model'], 'nvidia/nvidia-modelo');
     assert.deepEqual(
       calls.map((call) => call.providerId),
-      ['groq', 'cerebras'],
+      ['groq', 'nvidia'],
     );
   });
 
@@ -261,7 +261,7 @@ describe('gateway', () => {
     // respondió hubo otro que tardó en devolver un 429, ese tiempo no aparece en
     // ninguna otra métrica y la petición parece lenta sin motivo.
     seedProvider('groq', 'groq-modelo', 90, 30);
-    seedProvider('cerebras', 'cerebras-modelo', 50, 30);
+    seedProvider('nvidia', 'nvidia-modelo', 50, 30);
     responders.groq = rateLimited;
 
     const response = await chat(app, seedKey('calidad'));
@@ -273,7 +273,7 @@ describe('gateway', () => {
 
     assert.deepEqual(
       detail.timeline.map((attempt) => `${attempt.providerId}/${attempt.modelId}`),
-      ['groq/groq-modelo', 'cerebras/cerebras-modelo'],
+      ['groq/groq-modelo', 'nvidia/nvidia-modelo'],
       'en el orden en que se intentaron',
     );
 
@@ -421,22 +421,22 @@ describe('gateway', () => {
     // un problema suyo disfrazado de error de la petición. Cortar la cadena ahí dejaba
     // al cliente con un fallo que otro proveedor atendía sin problema.
     seedProvider('groq', 'groq-modelo', 90, 30);
-    seedProvider('cerebras', 'cerebras-modelo', 50, 30);
+    seedProvider('nvidia', 'nvidia-modelo', 50, 30);
     responders.groq = () => status(400, 'Upstream request failed: Model is unavailable.');
 
     const response = await chat(app, seedKey('calidad'));
 
     assert.equal(response.statusCode, 200, 'la petición se salva por el otro proveedor');
-    assert.equal(response.headers['x-freerouter-model'], 'cerebras/cerebras-modelo');
+    assert.equal(response.headers['x-freerouter-model'], 'nvidia/nvidia-modelo');
   });
 
   it('si TODOS rechazan la petición por malformada, se devuelve 400 y no 502', async () => {
     // Cuando el 400 sí es de la petición, insistir no la arregla: lo honesto es
     // devolverlo como error del cliente, con el motivo, para poder depurarlo.
     seedProvider('groq', 'groq-modelo', 90, 30);
-    seedProvider('cerebras', 'cerebras-modelo', 50, 30);
+    seedProvider('nvidia', 'nvidia-modelo', 50, 30);
     responders.groq = () => status(400, 'temperature must be <= 2');
-    responders.cerebras = () => status(400, 'temperature must be <= 2');
+    responders.nvidia = () => status(400, 'temperature must be <= 2');
 
     const response = await chat(app, seedKey('calidad'));
 
@@ -577,11 +577,11 @@ y comillas "así" `.repeat(40),
     // Si el router no respetara los cubos, alguno recibiría más de 4 y se comería un 429.
     const limit = 4;
     seedProvider('groq', 'g', 50, limit);
-    seedProvider('cerebras', 'c', 50, limit);
+    seedProvider('nvidia', 'c', 50, limit);
     seedProvider('openrouter', 'o', 50, limit);
 
     // Cualquier llamada por encima del límite del proveedor se considera un fallo del test.
-    for (const providerId of ['groq', 'cerebras', 'openrouter'] as ProviderId[]) {
+    for (const providerId of ['groq', 'nvidia', 'openrouter'] as ProviderId[]) {
       responders[providerId] = (body) => {
         const used = calls.filter((call) => call.providerId === providerId).length;
         return used > limit ? rateLimited() : jsonOk(body);
@@ -595,7 +595,7 @@ y comillas "así" `.repeat(40),
       responses.every((response) => response.statusCode === 200),
       'todas las peticiones deben resolverse',
     );
-    for (const providerId of ['groq', 'cerebras', 'openrouter'] as ProviderId[]) {
+    for (const providerId of ['groq', 'nvidia', 'openrouter'] as ProviderId[]) {
       const used = calls.filter((call) => call.providerId === providerId).length;
       assert.ok(used <= limit, `${providerId} recibió ${used} llamadas, por encima de su límite de ${limit}`);
     }
@@ -626,18 +626,18 @@ y comillas "así" `.repeat(40),
 
   it('cambia de modelo si el stream arranca con un error, sin que el cliente lo note', async () => {
     seedProvider('groq', 'g', 90, 30);
-    seedProvider('cerebras', 'c', 50, 30);
+    seedProvider('nvidia', 'c', 50, 30);
     // Groq responde 200 pero mete el error dentro del stream: todavía no se ha emitido
     // nada al cliente, así que el failover sigue siendo posible.
     responders.groq = () => sse([JSON.stringify({ error: { message: 'upstream caído', code: 500 } })]);
-    responders.cerebras = (body) => sse([chunk('desde cerebras', String(body.model)), '[DONE]']);
+    responders.nvidia = (body) => sse([chunk('desde nvidia', String(body.model)), '[DONE]']);
 
     const key = seedKey('calidad');
     const response = await chat(app, key, { stream: true });
 
     assert.equal(response.statusCode, 200);
-    assert.equal(response.headers['x-freerouter-model'], 'cerebras/c');
-    assert.match(response.body, /desde cerebras/);
+    assert.equal(response.headers['x-freerouter-model'], 'nvidia/c');
+    assert.match(response.body, /desde nvidia/);
     assert.doesNotMatch(response.body, /upstream caído/);
   });
 
@@ -694,12 +694,12 @@ y comillas "así" `.repeat(40),
   });
 
   it('un 402 en TODOS los modelos sí marca la cuenta como no utilizable', async () => {
-    // Cerebras devuelve 402 cuando se agota el trial. Reintentar no lo arregla:
+    // Un proveedor sin saldo devuelve 402. Reintentar no lo arregla:
     // el problema es de la cuenta, no del modelo ni del momento.
-    // Cerebras al agotarse el trial responde 402 en todo, incluida la revalidación.
-    seedProvider('cerebras', 'c', 50, 30);
+    // Una cuenta sin saldo responde 402 en todo, incluida la revalidación.
+    seedProvider('nvidia', 'c', 50, 30);
     seedProvider('groq', 'g', 40, 30);
-    responders.cerebras = () => status(402, 'Payment required to access this resource.');
+    responders.nvidia = () => status(402, 'Payment required to access this resource.');
 
     const key = seedKey('calidad');
     const response = await chat(app, key);
@@ -711,7 +711,7 @@ y comillas "así" `.repeat(40),
     // tiempo. Un plazo fijo de 50 ms bastaba casi siempre y fallaba con la máquina
     // cargada, que es la peor clase de prueba: la que falla sin que nada esté roto.
     const invalidada = await waitUntil(
-      () => listProviderKeys().find((entry) => entry.providerId === 'cerebras')?.status === 'invalid',
+      () => listProviderKeys().find((entry) => entry.providerId === 'nvidia')?.status === 'invalid',
     );
     assert.ok(invalidada, 'la cuenta debe acabar marcada como no utilizable');
   });
@@ -819,14 +819,14 @@ y comillas "así" `.repeat(40),
   it('calibra proveedores distintos a la vez, no uno detrás de otro', async () => {
     // Cada proveedor es una API con su propia cuota: esperar a uno mientras se mide otro
     // no aporta nada y multiplica el tiempo de calibración por el número de proveedores.
-    for (const id of ['groq', 'cerebras', 'openrouter'] as ProviderId[]) {
+    for (const id of ['groq', 'nvidia', 'openrouter'] as ProviderId[]) {
       saveProviderKey(id, `${id}-fake`, { rpm: 100, tpm: null, rpd: null, tpd: null });
       replaceModels(id, [model(id, `${id}-m`, 50)]);
     }
 
     let enVuelo = 0;
     let picoSimultaneo = 0;
-    responders.groq = responders.cerebras = responders.openrouter = () => {
+    responders.groq = responders.nvidia = responders.openrouter = () => {
       enVuelo += 1;
       picoSimultaneo = Math.max(picoSimultaneo, enVuelo);
       const encoder = new TextEncoder();
@@ -917,7 +917,7 @@ y comillas "así" `.repeat(40),
 
   it('un proveedor caído entra en cuarentena y el tráfico sigue por el otro', async () => {
     seedProvider('groq', 'g', 90, 30);
-    seedProvider('cerebras', 'c', 50, 30);
+    seedProvider('nvidia', 'c', 50, 30);
     responders.groq = () => new Response('boom', { status: 500 });
 
     const key = seedKey('calidad');
@@ -932,7 +932,7 @@ y comillas "así" `.repeat(40),
     // Al tercer fallo consecutivo queda en cuarentena: deja de intentarse.
     const response = await chat(app, key);
     assert.equal(response.statusCode, 200);
-    assert.equal(response.headers['x-freerouter-model'], 'cerebras/c');
+    assert.equal(response.headers['x-freerouter-model'], 'nvidia/c');
     assert.equal(calls.filter((call) => call.providerId === 'groq').length, 3);
   });
 });

@@ -27,7 +27,8 @@ import { estimateTokens, requestUsesTools } from '../src/routing/tokens.js';
 import { recordFailure, recordSuccess, healthOf, isQuarantined } from '../src/routing/health.js';
 import type { HealthState } from '../src/routing/health.js';
 import type { StoredModel } from '../src/store.js';
-import { listModels, replaceModels, saveProviderKey } from '../src/store.js';
+import { forgetRetiredProviders, listModels, listProviderKeys, replaceModels, saveProviderKey } from '../src/store.js';
+import { loadDescriptors } from '../src/providers/descriptor.js';
 import type { ProviderId } from '../src/providers/types.js';
 import { decrypt, encrypt } from '../src/crypto.js';
 import { buildProvider, splitCredential } from '../src/providers/generic.js';
@@ -96,9 +97,9 @@ describe('scoring por perfil', () => {
   });
 
   it('un modelo sin medidas no queda por debajo del más lento del grupo', () => {
-    const cold = model({ providerId: 'cerebras', id: 'frio', qualityScore: 30 });
+    const cold = model({ providerId: 'nvidia', id: 'frio', qualityScore: 30 });
     const scored = scoreCandidates(
-      [...candidates, { model: cold, health: health({ providerId: 'cerebras', modelId: 'frio' }) }],
+      [...candidates, { model: cold, health: health({ providerId: 'nvidia', modelId: 'frio' }) }],
       'rapido',
     );
     const coldScore = scored.find((c) => c.model.id === 'frio')!;
@@ -118,11 +119,11 @@ describe('scoring por perfil', () => {
   it('un modelo solo estimado no adelanta a uno medido mejor', () => {
     // Las heurísticas viven en la misma escala que el índice real justo para esto.
     const measured = model({ providerId: 'groq', id: 'medido', qualityScore: 45 });
-    const estimated = { ...model({ providerId: 'cerebras', id: 'estimado', qualityScore: 24 }), qualitySource: 'estimated' as const };
+    const estimated = { ...model({ providerId: 'nvidia', id: 'estimado', qualityScore: 24 }), qualitySource: 'estimated' as const };
     const scored = scoreCandidates(
       [
         { model: measured, health: health({ providerId: 'groq', modelId: 'medido', ttftMs: 1000, samples: 5 }) },
-        { model: estimated, health: health({ providerId: 'cerebras', modelId: 'estimado', ttftMs: 1000, samples: 5 }) },
+        { model: estimated, health: health({ providerId: 'nvidia', modelId: 'estimado', ttftMs: 1000, samples: 5 }) },
       ],
       'calidad',
     );
@@ -133,7 +134,7 @@ describe('scoring por perfil', () => {
     // Arrancar 200 ms antes no compensa generar a un tercio de velocidad: en una
     // respuesta de cien tokens se nota mucho más el ritmo que el arranque.
     const arrancaAntes = model({ providerId: 'groq', id: 'arranca-antes' });
-    const generaRapido = model({ providerId: 'cerebras', id: 'genera-rapido' });
+    const generaRapido = model({ providerId: 'nvidia', id: 'genera-rapido' });
     const scored = scoreCandidates(
       [
         {
@@ -142,7 +143,7 @@ describe('scoring por perfil', () => {
         },
         {
           model: generaRapido,
-          health: health({ providerId: 'cerebras', modelId: 'genera-rapido', ttftMs: 300, tps: 300, samples: 5 }),
+          health: health({ providerId: 'nvidia', modelId: 'genera-rapido', ttftMs: 300, tps: 300, samples: 5 }),
         },
       ],
       'rapido',
@@ -159,8 +160,8 @@ describe('scoring por perfil', () => {
       health: health({ providerId: 'groq', modelId: 'solo', ttftMs: 150, tps: 100, samples: 5 }),
     };
     const veloz = {
-      model: model({ providerId: 'cerebras', id: 'veloz' }),
-      health: health({ providerId: 'cerebras', modelId: 'veloz', ttftMs: 50, tps: 900, samples: 5 }),
+      model: model({ providerId: 'nvidia', id: 'veloz' }),
+      health: health({ providerId: 'nvidia', modelId: 'veloz', ttftMs: 50, tps: 900, samples: 5 }),
     };
 
     const aSolas = scoreCandidates([solo], 'rapido')[0];
@@ -263,20 +264,20 @@ describe('tokens por segundo', () => {
 
 describe('cuota', () => {
   beforeEach(() => {
-    saveProviderKey('cerebras', 'csk-test', { rpm: 2, tpm: 1000, rpd: null, tpd: null });
+    saveProviderKey('nvidia', 'csk-test', { rpm: 2, tpm: 1000, rpd: null, tpd: null });
   });
 
   it('agota el cubo por minuto y luego lo bloquea', () => {
-    assert.equal(checkQuota('cerebras', 'm', 10).ok, true);
-    reserve('cerebras', 'm', 10);
-    reserve('cerebras', 'm', 10);
-    const verdict = checkQuota('cerebras', 'm', 10);
+    assert.equal(checkQuota('nvidia', 'm', 10).ok, true);
+    reserve('nvidia', 'm', 10);
+    reserve('nvidia', 'm', 10);
+    const verdict = checkQuota('nvidia', 'm', 10);
     assert.equal(verdict.ok, false);
     assert.match(verdict.reason ?? '', /minuto/);
   });
 
   it('rechaza cuando la petición no cabe en el presupuesto de tokens por minuto', () => {
-    const verdict = checkQuota('cerebras', 'm', 5000);
+    const verdict = checkQuota('nvidia', 'm', 5000);
     assert.equal(verdict.ok, false);
     assert.match(verdict.reason ?? '', /tokens por minuto/);
   });
@@ -299,10 +300,10 @@ describe('cuota', () => {
   });
 
   it('settle corrige la reserva con el consumo real', () => {
-    reserve('cerebras', 'm', 900);
-    settle('cerebras', 'm', 900, 100);
+    reserve('nvidia', 'm', 900);
+    settle('nvidia', 'm', 900, 100);
     // Tras corregir a 100 tokens vuelve a caber una petición de 800.
-    assert.equal(checkQuota('cerebras', 'm', 800).ok, true);
+    assert.equal(checkQuota('nvidia', 'm', 800).ok, true);
   });
 });
 
@@ -338,11 +339,11 @@ describe('castigo tras un 429', () => {
     // antes de provocarlo. Donde el límite no se publica —o no cabe en este catálogo,
     // como el tope por modelo de ModelScope— el 429 es la única señal que hay, y llegar
     // a él significa que la estimación preventiva ya falló. Ahí conviene esperar más.
-    for (const id of ['sambanova', 'opencode', 'ovh', 'zai', 'llm7', 'modelscope', 'ollama']) {
+    for (const id of ['sambanova', 'ovh', 'zai', 'llm7', 'modelscope', 'kilo', 'gonka']) {
       assert.equal(getProvider(id)?.rateLimitPenaltyFactor, 2, `${id} debería castigar el doble`);
     }
     // Y donde sí lo conocemos, el castigo normal.
-    for (const id of ['groq', 'google', 'mistral', 'requesty']) {
+    for (const id of ['groq', 'google', 'nvidia', 'requesty']) {
       assert.equal(getProvider(id)?.rateLimitPenaltyFactor, 1, `${id} no necesita castigo extra`);
     }
   });
@@ -485,7 +486,7 @@ describe('filtrado de candidatos', () => {
 
 describe('cadena de failover', () => {
   beforeEach(() => {
-    for (const id of ['groq', 'cerebras', 'openrouter'] as ProviderId[]) {
+    for (const id of ['groq', 'nvidia', 'openrouter'] as ProviderId[]) {
       saveProviderKey(id, `${id}-test`, { rpm: 100, tpm: null, rpd: null, tpd: null });
     }
   });
@@ -494,7 +495,7 @@ describe('cadena de failover', () => {
     const models = [
       model({ providerId: 'openrouter', id: 'or-1', qualityScore: 60 }),
       model({ providerId: 'groq', id: 'groq-1', qualityScore: 55 }),
-      model({ providerId: 'cerebras', id: 'cer-1', qualityScore: 50 }),
+      model({ providerId: 'nvidia', id: 'cer-1', qualityScore: 50 }),
     ];
     const result = route(
       {
@@ -506,7 +507,7 @@ describe('cadena de failover', () => {
       models,
     );
     // El primero lo decide la puntuación; el resto se ordena por failoverRank, así que
-    // OpenRouter nunca puede quedar por delante de Groq o Cerebras en los reintentos.
+    // OpenRouter nunca puede quedar por delante de Groq o NVIDIA en los reintentos.
     const tail = result.chain.slice(1).map((candidate) => candidate.model.providerId);
     const openrouterIndex = tail.indexOf('openrouter');
     if (openrouterIndex !== -1) {
@@ -913,5 +914,65 @@ describe('cada cuánto se remide un modelo', () => {
     for (const n of [5, 50, 500]) {
       assert.ok(gasto(n) <= rpd * 0.051, `con ${n} modelos gastaría ${gasto(n).toFixed(0)} de ${rpd}`);
     }
+  });
+});
+
+describe('filtros del catálogo para tiers que se recortan', () => {
+  const realFetch = globalThis.fetch;
+
+  function stubListado(ids: string[]): void {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ data: ids.map((id) => ({ id, object: 'model' })) }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+  }
+
+  const real = (id: string): ProviderDescriptor => loadDescriptors().find((descriptor) => descriptor.id === id)!;
+
+  after(() => {
+    globalThis.fetch = realFetch;
+  });
+
+  it('en Z.AI solo pasan los tres Flash gratuitos, no cualquier id con «flash»', async () => {
+    stubListado(['glm-4.7-flash', 'glm-4.5-flash', 'glm-4.6v-flash', 'glm-5.3-flash', 'glm-5.3', 'glm-4.7']);
+    const models = await buildProvider(real('zai')).listModels('clave');
+    assert.deepEqual(models.map((m) => m.id).sort(), ['glm-4.5-flash', 'glm-4.6v-flash', 'glm-4.7-flash']);
+  });
+
+  it('en Google los Pro quedan fuera porque ya no tienen tier gratuito', async () => {
+    stubListado(['gemini-3.5-flash', 'gemini-3.1-pro', 'gemini-2.5-pro', 'gemini-3.5-flash-lite', 'gemma-4-31b-it']);
+    const models = await buildProvider(real('google')).listModels('clave');
+    assert.deepEqual(models.map((m) => m.id).sort(), ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemma-4-31b-it']);
+  });
+
+  it('en Kilo solo se enrutan los :free y su alias gratuito', async () => {
+    stubListado(['kilo-auto/free', 'nvidia/nemotron-3-ultra-550b-a55b:free', 'anthropic/claude-opus-5', 'stealth/glyph-cluster']);
+    const models = await buildProvider(real('kilo')).listModels('');
+    assert.deepEqual(models.map((m) => m.id).sort(), ['kilo-auto/free', 'nvidia/nemotron-3-ultra-550b-a55b:free']);
+  });
+
+  it('OVH se conecta sin clave porque con clave factura', () => {
+    const ovh = real('ovh');
+    assert.equal(ovh.keyOptional, true);
+    assert.equal(ovh.quotaScope, 'model');
+  });
+});
+
+describe('proveedores retirados del catálogo', () => {
+  it('se olvidan sus claves y no se tocan las de los vigentes', () => {
+    saveProviderKey('opencode', 'clave-vieja', null);
+    saveProviderKey('groq', 'gsk-test', null);
+
+    const olvidados = forgetRetiredProviders(['groq']);
+
+    assert.deepEqual(olvidados, ['opencode']);
+    assert.deepEqual(listProviderKeys().map((key) => key.providerId), ['groq']);
+  });
+
+  it('sin nada retirado no borra nada', () => {
+    saveProviderKey('groq', 'gsk-test', null);
+    assert.deepEqual(forgetRetiredProviders(['groq', 'nvidia']), []);
+    assert.equal(listProviderKeys().length, 1);
   });
 });
