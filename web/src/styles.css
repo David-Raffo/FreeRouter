@@ -53,7 +53,7 @@ code,
 }
 
 .shell {
-  max-width: 1080px;
+  max-width: 1680px;
   margin: 0 auto;
   padding: 24px 20px 64px;
 }
@@ -264,6 +264,16 @@ td {
   padding: 8px 10px;
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
+}
+
+td.wrap {
+  white-space: normal;
+  min-width: 170px;
+}
+
+td.wrap .pill {
+  display: inline-block;
+  margin-bottom: 3px;
 }
 
 th {

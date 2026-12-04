@@ -170,7 +170,7 @@ export function Dashboard() {
                 <td style={{ minWidth: 150 }}>
                   <Quota quota={model.quota} />
                 </td>
-                <td>
+                <td className="wrap">
                   {model.capabilities.length === 0 ? (
                     <span className="dim">texto</span>
                   ) : (
