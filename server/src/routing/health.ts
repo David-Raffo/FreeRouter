@@ -62,6 +62,7 @@ export interface HealthState {
   samples: number;
   successRate: number | null;
   prefillMsPerKtok: number | null;
+  completionTokens: number | null;
 }
 
 const EMPTY = (providerId: ProviderId, modelId: string): HealthState => ({
@@ -77,6 +78,7 @@ const EMPTY = (providerId: ProviderId, modelId: string): HealthState => ({
   samples: 0,
   successRate: null,
   prefillMsPerKtok: null,
+  completionTokens: null,
 });
 
 export function healthOf(providerId: ProviderId, modelId: string): HealthState {
@@ -105,14 +107,15 @@ function rowToHealth(row: Record<string, unknown>): HealthState {
     samples: (row.samples as number) ?? 0,
     successRate: (row.success_ewma as number | null) ?? null,
     prefillMsPerKtok: (row.prefill_ms_per_ktok as number | null) ?? null,
+    completionTokens: (row.completion_ewma as number | null) ?? null,
   };
 }
 
 function upsert(state: HealthState): void {
   getDb()
     .prepare(
-      `INSERT INTO health (provider_id, model_id, ttft_ewma_ms, tps_ewma, last_ok_at, last_error_at, last_error, consecutive_failures, quarantined_until, samples, success_ewma, prefill_ms_per_ktok)
-       VALUES (@providerId, @modelId, @ttftMs, @tps, @lastOkAt, @lastErrorAt, @lastError, @consecutiveFailures, @quarantinedUntil, @samples, @successRate, @prefillMsPerKtok)
+      `INSERT INTO health (provider_id, model_id, ttft_ewma_ms, tps_ewma, last_ok_at, last_error_at, last_error, consecutive_failures, quarantined_until, samples, success_ewma, prefill_ms_per_ktok, completion_ewma)
+       VALUES (@providerId, @modelId, @ttftMs, @tps, @lastOkAt, @lastErrorAt, @lastError, @consecutiveFailures, @quarantinedUntil, @samples, @successRate, @prefillMsPerKtok, @completionTokens)
        ON CONFLICT(provider_id, model_id) DO UPDATE SET
          ttft_ewma_ms = excluded.ttft_ewma_ms,
          tps_ewma = excluded.tps_ewma,
@@ -123,7 +126,8 @@ function upsert(state: HealthState): void {
          quarantined_until = excluded.quarantined_until,
          samples = excluded.samples,
          success_ewma = excluded.success_ewma,
-         prefill_ms_per_ktok = excluded.prefill_ms_per_ktok`,
+         prefill_ms_per_ktok = excluded.prefill_ms_per_ktok,
+         completion_ewma = excluded.completion_ewma`,
     )
     .run(state);
 }
@@ -146,6 +150,7 @@ export function recordSuccess(
   ttftMs: number | null,
   tps: number | null,
   promptTokens: number | null = null,
+  completionTokens: number | null = null,
 ): void {
   const current = healthOf(providerId, modelId);
   const long = ttftMs !== null && promptTokens !== null && promptTokens >= SHORT_PROMPT_TOKENS;
@@ -164,6 +169,7 @@ export function recordSuccess(
     ttftMs: nextTtft,
     prefillMsPerKtok: nextPrefill,
     successRate: ewma(current.successRate ?? 1, 1, SUCCESS_ALPHA),
+    completionTokens: completionTokens === null ? current.completionTokens : ewma(current.completionTokens, completionTokens),
     tps: tps === null ? current.tps : ewma(current.tps, tps),
     lastOkAt: new Date().toISOString(),
     consecutiveFailures: 0,

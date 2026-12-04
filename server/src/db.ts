@@ -154,6 +154,8 @@ function migrate(database: DB): void {
   addColumnIfMissing(database, 'api_keys', 'include_reasoning', 'INTEGER');
   addColumnIfMissing(database, 'health', 'success_ewma', 'REAL');
   addColumnIfMissing(database, 'health', 'prefill_ms_per_ktok', 'REAL');
+  addColumnIfMissing(database, 'health', 'completion_ewma', 'REAL');
+  addColumnIfMissing(database, 'models', 'reasoning_mode', 'TEXT');
 }
 
 /** ALTER idempotente: SQLite no tiene `ADD COLUMN IF NOT EXISTS`. */

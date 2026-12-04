@@ -169,9 +169,18 @@ Reasoning models leak their "thinking" in two ways: between `<think>…</think>`
 the text itself, or in a separate field (`reasoning_content` in DeepSeek, `reasoning` in
 OpenRouter). In a chatbot, that ends up in front of the end user.
 
-By default **it is not forwarded**. The model still reasons: that is untouched, it is what
-makes it answer better. The only thing that changes is what travels in the response. Each
-API key has a "Also send reasoning" checkbox in case you want to show it on purpose.
+By default **it is not forwarded**. The only thing that changes is what travels in the
+response. Each API key has a "Also send reasoning" checkbox in case you want to show it on
+purpose.
+
+**Minimal reasoning.** Reasoning slows answers down and spends tokens, so by default each
+model is asked not to reason and, if it cannot, to reason little. FreeRouter sends
+`reasoning_effort: "none"` (`reasoning: {"effort": "none"}` on OpenRouter and Kilo); if the
+provider rejects it naming the reasoning, `"low"` is tried, and if it rejects the field
+altogether it stops being sent. What each model accepts is learned once and remembered, so
+a rejection costs one extra request the first time and none afterwards. If your client
+sends its own `reasoning_effort`, `reasoning` or `thinking`, yours is respected. Turn it off
+with the "Razonamiento mínimo" switch on the requests tab.
 
 Filtering it while streaming is trickier than it looks: the tag arrives split across chunks
 ("`<thi`" and "`nk>`"), so the filter remembers anything that could still be the start of
@@ -821,6 +830,15 @@ That global cap is the only one: a provider can use all six slots if the others 
 finished. Also limiting it to two per provider protected nothing (quotas are already reserved before each probe) and turned the provider with the most models into the
 bottleneck for everything: on a fresh install, NVIDIA brings 68 models and took 393 s while
 the rest finished in 90 s with four slots left idle.
+
+**The per-minute quota counts what is actually generated.** Before each request the router
+used to reserve the prompt plus the maximum completion the client asks for. With a client
+asking for up to 4,000 tokens, each Groq request reserved about 7,000 of its 8,000 tokens
+per minute even if it then answered 300, and the next request in the same minute went to a
+worse model. Now it reserves what that model usually generates (its average, with a 25 %
+margin and the requested maximum as the cap; 600 tokens until there is data), and corrects
+it with the real figure when the request ends. When the provider reports how many tokens it
+has left in the minute (Groq does on every response), its figure takes precedence.
 
 **Daily cap on automatic requests.** Probes, calibration and key revalidations can never
 eat the quota you need for real work. Each provider has a daily cap on automatic

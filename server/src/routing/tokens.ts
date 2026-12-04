@@ -106,3 +106,12 @@ export function estimateCompletionTokens(text: string): number {
 export function requestUsesTools(body: Record<string, unknown>): boolean {
   return Array.isArray(body.tools) && body.tools.length > 0;
 }
+
+export const DEFAULT_EXPECTED_COMPLETION = 600;
+export const EXPECTED_COMPLETION_MARGIN = 1.25;
+
+export function reservationTokens(estimate: TokenEstimate, typicalCompletion: number | null): number {
+  const maxCompletion = Math.max(0, estimate.total - estimate.prompt);
+  const expected = Math.ceil((typicalCompletion ?? DEFAULT_EXPECTED_COMPLETION) * EXPECTED_COMPLETION_MARGIN);
+  return estimate.prompt + Math.min(maxCompletion, expected);
+}

@@ -368,6 +368,12 @@ export function registerAdminRoutes(app: FastifyInstance): void {
     return reply.send({ measureTtft: request.body?.measureTtft !== false });
   });
 
+  app.get('/api/settings/reasoning', async () => ({ reduceReasoning: getSetting('reduce_reasoning') !== 'false' }));
+  app.post<{ Body: { reduceReasoning?: boolean } }>('/api/settings/reasoning', async (request) => {
+    setSetting('reduce_reasoning', request.body?.reduceReasoning === false ? 'false' : 'true');
+    return { reduceReasoning: getSetting('reduce_reasoning') !== 'false' };
+  });
+
   app.post<{ Body: { logContent?: boolean } }>('/api/settings/logging', async (request, reply) => {
     setSetting('log_content', request.body?.logContent === false ? 'false' : 'true');
     return reply.send({ logContent: request.body?.logContent !== false });

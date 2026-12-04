@@ -116,12 +116,20 @@ export function replaceModels(providerId: ProviderId, models: ModelInfo[]): void
     ).map((row) => row.model_id),
   );
 
+  const learned = new Map(
+    (
+      db
+        .prepare('SELECT model_id, streaming_unsupported, reasoning_mode FROM models WHERE provider_id = ?')
+        .all(providerId) as Array<{ model_id: string; streaming_unsupported: number | null; reasoning_mode: string | null }>
+    ).map((row) => [row.model_id, row]),
+  );
+
   const wipe = db.prepare('DELETE FROM models WHERE provider_id = ?');
   const insert = db.prepare(
     `INSERT INTO models (provider_id, model_id, display_name, context_length, max_completion_tokens,
                          input_modalities, output_modalities, supports_tools, quality_score, quality_source,
-                         requires_identified_account, enabled, discovered_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                         requires_identified_account, enabled, discovered_at, streaming_unsupported, reasoning_mode)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
 
   db.transaction(() => {
@@ -142,6 +150,8 @@ export function replaceModels(providerId: ProviderId, models: ModelInfo[]): void
         model.requiresIdentifiedAccount ? 1 : 0,
         disabled.has(model.id) ? 0 : 1,
         now,
+        learned.get(model.id)?.streaming_unsupported ?? null,
+        learned.get(model.id)?.reasoning_mode ?? null,
       );
     }
   })();
@@ -155,7 +165,10 @@ export interface StoredModel extends ModelInfo {
    * una petición fallida.
    */
   streamingUnsupported: boolean;
+  reasoningMode: ReasoningMode | null;
 }
+
+export type ReasoningMode = 'none' | 'low' | 'off';
 
 const ENABLED_MODELS_SQL = `
   SELECT m.* FROM models m
@@ -182,6 +195,7 @@ function rowToModel(row: Record<string, unknown>): StoredModel {
     qualitySource: (row.quality_source as QualitySource | null) ?? null,
     requiresIdentifiedAccount: row.requires_identified_account === 1,
     streamingUnsupported: row.streaming_unsupported === 1,
+    reasoningMode: (row.reasoning_mode as ReasoningMode | null) ?? null,
     enabled: row.enabled === 1,
   };
 }
@@ -192,6 +206,12 @@ function rowToModel(row: Record<string, unknown>): StoredModel {
  * No desactiva nada: el modelo sigue siendo perfectamente utilizable, solo que se le
  * pedirá la respuesta de una pieza y por tanto no tendrá TTFT.
  */
+export function markReasoningMode(providerId: ProviderId, modelId: string, mode: ReasoningMode): void {
+  getDb()
+    .prepare('UPDATE models SET reasoning_mode = ? WHERE provider_id = ? AND model_id = ?')
+    .run(mode, providerId, modelId);
+}
+
 export function markStreamingUnsupported(providerId: ProviderId, modelId: string): void {
   getDb()
     .prepare('UPDATE models SET streaming_unsupported = 1 WHERE provider_id = ? AND model_id = ?')

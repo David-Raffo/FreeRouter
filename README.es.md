@@ -166,9 +166,18 @@ Los modelos que razonan cuelan su «thinking» de dos formas: entre etiquetas `<
 </think>` dentro del propio texto, o en un campo aparte (`reasoning_content` en DeepSeek,
 `reasoning` en OpenRouter). En un chatbot eso acaba en la cara del usuario final.
 
-Por defecto **no se transmite**. El modelo razona igual (eso no se toca, es lo que hace
-que responda mejor). Lo único que cambia es qué viaja en la respuesta. Cada API key lleva
-su casilla «Enviar también el razonamiento» por si lo quieres mostrar a propósito.
+Por defecto **no se transmite**. Lo único que cambia es qué viaja en la respuesta. Cada
+API key lleva su casilla «Enviar también el razonamiento» por si lo quieres mostrar a
+propósito.
+
+**Razonamiento mínimo.** Razonar ralentiza y gasta tokens, así que por defecto se pide a
+cada modelo que no razone y, si no lo admite, que razone poco. Se manda
+`reasoning_effort: "none"` (en OpenRouter y Kilo, `reasoning: {"effort": "none"}`); si el
+proveedor lo rechaza nombrando el razonamiento se prueba `"low"`, y si rechaza el campo
+entero se deja de enviar. Lo que acepta cada modelo se aprende una vez y se recuerda, así
+que el rechazo cuesta una petición extra la primera vez y ninguna después. Si tu cliente
+manda su propio `reasoning_effort`, `reasoning` o `thinking`, se respeta el suyo. Se
+apaga con el interruptor «Razonamiento mínimo» de la pestaña Peticiones.
 
 Filtrarlo en streaming tiene su miga: la etiqueta llega partida entre trozos («`<thi`» y
 «`nk>`»), así que el filtro guarda memoria de lo que aún podría ser el principio de una.
@@ -832,6 +841,15 @@ terminado. Limitarlo además a dos por proveedor no protegía nada (las cuotas y
 reservan antes de cada sondeo) y convertía al proveedor con más modelos en el cuello de
 botella de todo: en una instalación nueva, NVIDIA trae 68 modelos y tardaba 393 s
 mientras el resto acababa en 90 s y cuatro ranuras se quedaban libres.
+
+**La cuota por minuto cuenta lo que se responde de verdad.** Antes de cada petición se
+reservaba el prompt más el máximo de respuesta que pide el cliente. Con un cliente que
+pide 4.000 tokens de máximo, cada petición a Groq reservaba unos 7.000 de sus 8.000 tokens
+por minuto aunque luego respondiera 300, y la siguiente del mismo minuto se iba a otro
+modelo peor. Ahora se reserva lo que ese modelo suele responder (su media, con un 25 % de
+margen y el máximo pedido como tope; 600 tokens mientras no hay datos), y al terminar se
+corrige con lo real. Cuando el proveedor informa de cuántos tokens le quedan en el minuto
+(Groq lo hace en cada respuesta), manda su cifra sobre la nuestra.
 
 **Tope diario de peticiones automáticas.** Sondeos, calibración y revalidaciones de
 clave nunca pueden comerse la cuota que necesitas para trabajar. Cada proveedor tiene un

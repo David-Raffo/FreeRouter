@@ -91,6 +91,7 @@ export interface ProviderDescriptor {
   modelsDevKey?: string;
 
   autoBudget?: number;
+  reasoningStyle?: 'effort' | 'object';
 
   /** Cuándo se verificaron por última vez estos datos contra el proveedor. */
   verifiedOn?: string;

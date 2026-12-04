@@ -228,6 +228,12 @@ export const api = {
   clearActivityContent: () => request<{ ok: boolean }>('/api/activity', { method: 'DELETE' }),
   loggingSettings: () => request<{ logContent: boolean }>('/api/settings/logging'),
   measurementSettings: () => request<{ measureTtft: boolean }>('/api/settings/measurement'),
+  reasoningSettings: () => request<{ reduceReasoning: boolean }>('/api/settings/reasoning'),
+  setReasoning: (reduceReasoning: boolean) =>
+    request<{ reduceReasoning: boolean }>('/api/settings/reasoning', {
+      method: 'POST',
+      body: JSON.stringify({ reduceReasoning }),
+    }),
   setMeasurement: (measureTtft: boolean) =>
     request<{ measureTtft: boolean }>('/api/settings/measurement', {
       method: 'POST',

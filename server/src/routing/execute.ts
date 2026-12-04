@@ -23,10 +23,18 @@ import {
 } from '../store.js';
 import { healthOf, recordFailure, recordSuccess } from './health.js';
 import { spendAutomatic } from './budget.js';
+import {
+  applyReasoningEffort,
+  disableReasoning,
+  downgradeReasoning,
+  initialReasoningMode,
+  rejectsReasoning,
+  rejectsUnknownField,
+} from './effort.js';
 import { applySnapshot, checkQuota, clearRateLimitStreak, effectiveLimits, penalize, reserve, settle } from './quota.js';
 import { MAX_ATTEMPTS } from './select.js';
 import type { ScoredCandidate } from './score.js';
-import { estimateCompletionTokens, type TokenEstimate } from './tokens.js';
+import { estimateCompletionTokens, reservationTokens, type TokenEstimate } from './tokens.js';
 
 export interface Attempt {
   providerId: ProviderId;
@@ -109,7 +117,7 @@ export async function execute(options: ExecuteOptions): Promise<ExecuteResult> {
     const model = candidate.model;
     const provider = getProvider(model.providerId);
     if (!provider || downProviders.has(model.providerId)) return null;
-    if (!checkQuota(model.providerId, model.id, estimate.total).ok) return null;
+    if (!checkQuota(model.providerId, model.id, reservationFor(model, estimate)).ok) return null;
     const secret = getProviderKeySecret(model.providerId);
     if (secret === null) return null;
     return { candidate, model, provider, secret };
@@ -245,10 +253,15 @@ interface Failed {
 
 interface Run {
   prepared: Prepared;
+  reserved: number;
   control: AbortController;
   streamUpstream: boolean;
   promise: Promise<Committed | Failed>;
   settled: boolean;
+}
+
+function reservationFor(model: StoredModel, estimate: TokenEstimate): number {
+  return reservationTokens(estimate, healthOf(model.providerId, model.id).completionTokens);
 }
 
 export const executionTiming = {
@@ -289,8 +302,9 @@ function delay(ms: number): { promise: Promise<void>; cancel: () => void } {
 function startRun(prepared: Prepared, context: RunContext): Run {
   const control = new AbortController();
   const streamUpstream = context.wantsStream || (context.measureTtft && !prepared.model.streamingUnsupported);
-  const run: Run = { prepared, control, streamUpstream, promise: Promise.resolve(null as never), settled: false };
-  run.promise = runCandidate(prepared, context, control, streamUpstream).then((outcome) => {
+  const reserved = reservationFor(prepared.model, context.estimate);
+  const run: Run = { prepared, reserved, control, streamUpstream, promise: Promise.resolve(null as never), settled: false };
+  run.promise = runCandidate(prepared, context, control, streamUpstream, reserved).then((outcome) => {
     run.settled = true;
     return outcome;
   });
@@ -309,6 +323,7 @@ async function runCandidate(
   context: RunContext,
   control: AbortController,
   initialStreamUpstream: boolean,
+  reserved: number,
 ): Promise<Committed | Failed> {
   const { model, provider, secret } = prepared;
   const { body, estimate, wantsStream } = context;
@@ -323,7 +338,7 @@ async function runCandidate(
     return { ok: false, kind, message, ms: since(), cancelled: false };
   };
 
-  reserve(model.providerId, model.id, estimate.total);
+  reserve(model.providerId, model.id, reserved);
 
   let streamUpstream = initialStreamUpstream;
   const deadlineMs = firstTokenDeadlineMs(model);
@@ -336,8 +351,33 @@ async function runCandidate(
   const timeoutMessage = `Sin el primer token tras ${Math.round(deadlineMs / 1000)} s`;
   const firstSignal = streamUpstream ? AbortSignal.any([baseSignal, deadline.signal]) : baseSignal;
 
-  let result = await callChat(provider, secret, { ...body, model: model.id, stream: streamUpstream }, { signal: firstSignal });
+  let reasoning = initialReasoningMode(body, model);
+  const payload = (stream: boolean): Record<string, unknown> =>
+    applyReasoningEffort({ ...body, model: model.id, stream }, model, provider, reasoning);
+
+  let result = await callChat(provider, secret, payload(streamUpstream), { signal: firstSignal });
   applySnapshot(model.providerId, model.id, result.rateLimit);
+  let withoutReasoningTried = false;
+  while (
+    !result.ok &&
+    result.kind === 'bad_request' &&
+    reasoning !== null &&
+    (rejectsReasoning(result.message) || rejectsUnknownField(result.message)) &&
+    !cancelled() &&
+    !deadline.signal.aborted
+  ) {
+    const named = rejectsReasoning(result.message);
+    const tried = reasoning;
+    reasoning = named ? downgradeReasoning(model, reasoning) : null;
+    withoutReasoningTried = !named;
+    result = await callChat(provider, secret, payload(streamUpstream), { signal: firstSignal });
+    applySnapshot(model.providerId, model.id, result.rateLimit);
+    if (withoutReasoningTried) {
+      if (result.ok) disableReasoning(model);
+      else reasoning = tried;
+      break;
+    }
+  }
 
   if (!result.ok && timedOut()) {
     stopDeadline();
@@ -348,7 +388,7 @@ async function runCandidate(
     stopDeadline();
     markStreamingUnsupported(model.providerId, model.id);
     streamUpstream = false;
-    result = await callChat(provider, secret, { ...body, model: model.id, stream: false }, { signal: baseSignal });
+    result = await callChat(provider, secret, payload(false), { signal: baseSignal });
     applySnapshot(model.providerId, model.id, result.rateLimit);
   }
 
@@ -374,7 +414,7 @@ async function runCandidate(
     if (timedOut()) return fail('timeout', timeoutMessage);
     if (!wantsStream && !cancelled()) {
       markStreamingUnsupported(model.providerId, model.id);
-      const plain = await callChat(provider, secret, { ...body, model: model.id, stream: false }, { signal: baseSignal });
+      const plain = await callChat(provider, secret, payload(false), { signal: baseSignal });
       applySnapshot(model.providerId, model.id, plain.rateLimit);
       if (plain.ok) {
         const finished = await readJson(plain.response);
@@ -400,7 +440,7 @@ async function finish(
   const { estimate, wantsStream } = context;
 
   if (committed.json) {
-    finalizeAccounting(model, estimate, committed.usage, null, committed.totalMs);
+    finalizeAccounting(model, estimate, committed.usage, null, committed.totalMs, run.reserved);
     return {
       ok: true,
       stream: false,
@@ -422,7 +462,7 @@ async function finish(
       return null;
     }
     const totalMs = performance.now() - startedAt;
-    finalizeAccounting(model, estimate, collected.usage, opened.ttftMs, totalMs);
+    finalizeAccounting(model, estimate, collected.usage, opened.ttftMs, totalMs, run.reserved);
     return {
       ok: true,
       stream: false,
@@ -439,7 +479,7 @@ async function finish(
   const done = new Promise<{ usage: Usage | null; totalMs: number; text: string }>((resolve) => {
     resolveDone = resolve;
   });
-  const events = relay(opened, model, estimate, startedAt, opened.ttftMs, (value) => resolveDone(value));
+  const events = relay(opened, model, estimate, run.reserved, startedAt, opened.ttftMs, (value) => resolveDone(value));
   return { ok: true, stream: true, model, events, ttftMs: opened.ttftMs, attempts, done };
 }
 
@@ -600,11 +640,19 @@ function finalizeAccounting(
   usage: Usage | null,
   ttftMs: number | null,
   totalMs: number,
+  reserved: number,
 ): void {
-  const actualTokens = usage ? usage.promptTokens + usage.completionTokens : estimate.total;
-  settle(model.providerId, model.id, estimate.total, actualTokens);
+  const actualTokens = usage ? usage.promptTokens + usage.completionTokens : reserved;
+  settle(model.providerId, model.id, reserved, actualTokens);
   clearRateLimitStreak(model.providerId, model.id);
-  recordSuccess(model.providerId, model.id, ttftMs, computeTps(usage, ttftMs, totalMs), usage?.promptTokens ?? estimate.prompt);
+  recordSuccess(
+    model.providerId,
+    model.id,
+    ttftMs,
+    computeTps(usage, ttftMs, totalMs),
+    usage?.promptTokens ?? estimate.prompt,
+    usage?.completionTokens ?? null,
+  );
 }
 
 async function readJson(response: Response): Promise<{ ok: true; payload: Record<string, unknown> } | { ok: false; message: string }> {
@@ -771,6 +819,7 @@ async function* relay(
   opened: OpenedStream,
   model: StoredModel,
   estimate: TokenEstimate,
+  reserved: number,
   startedAt: number,
   ttftMs: number,
   onDone: (value: { usage: Usage | null; totalMs: number; text: string }) => void,
@@ -793,7 +842,7 @@ async function* relay(
     }
   } finally {
     const totalMs = performance.now() - startedAt;
-    finalizeAccounting(model, estimate, usage, ttftMs, totalMs);
+    finalizeAccounting(model, estimate, usage, ttftMs, totalMs, reserved);
     onDone({ usage, totalMs, text: parts.join('') });
   }
 }

@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On startup, stored keys, models and health of providers no longer in the catalogue are deleted.
 - Parallel backup request to a provider without a daily cap when the first candidate is slow to start.
 - Daily cap on automatic requests (probes and key revalidations) per provider, shown in the dashboard.
+- Minimal reasoning: models are asked not to reason, or to reason little, learning per model which setting it accepts. It can be turned off from the requests tab and never overrides a client's own setting.
 
 ### Changed
 
@@ -38,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Models used with short answers stayed unmeasured for hours or days because a recent success postponed their probe.
 - A probe that got a 429 was retried every minute without a penalty, burning daily quota.
 - The key preview reported at most 4 matching models.
+- The per-minute token quota reserved the client's maximum completion, so a fast model with quota left was skipped for a slower one. It now reserves each model's typical completion and follows the remaining tokens reported by the provider.
+- Refreshing a provider's models forgot which ones do not support streaming.
 - Flaky gateway tests caused by random exploration and fixed waits for asynchronous key revalidation.
 
 ## [0.1.0] - 2026-09-24

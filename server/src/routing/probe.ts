@@ -37,6 +37,14 @@ import {
 } from './health.js';
 import { applySnapshot, checkQuota, effectiveLimits, penalize, quotaStatus, reserve, settle } from './quota.js';
 import { canSpendAutomatic, spendAutomatic } from './budget.js';
+import {
+  applyReasoningEffort,
+  disableReasoning,
+  downgradeReasoning,
+  initialReasoningMode,
+  rejectsReasoning,
+  rejectsUnknownField,
+} from './effort.js';
 
 /**
  * Cada cuánto se vuelve a medir un modelo que nadie está usando.
@@ -193,19 +201,38 @@ export async function measureModel(
     }
   };
 
-  const result = await callChat(
-    provider,
-    secret,
-    {
-      model: model.id,
-      messages: [{ role: 'user', content: PROBE_PROMPT }],
-      max_tokens: PROBE_MAX_TOKENS,
-      temperature: 0,
-      stream: true,
-    },
-    { timeoutMs: PROBE_TIMEOUT_MS, signal: firstToken.signal },
-  );
+  const probeBody = {
+    model: model.id,
+    messages: [{ role: 'user', content: PROBE_PROMPT }],
+    max_tokens: PROBE_MAX_TOKENS,
+    temperature: 0,
+    stream: true,
+  };
+  let reasoning = initialReasoningMode(probeBody, model);
+  const send = () =>
+    callChat(provider, secret, applyReasoningEffort(probeBody, model, provider, reasoning), {
+      timeoutMs: PROBE_TIMEOUT_MS,
+      signal: firstToken.signal,
+    });
+
+  let result = await send();
   applySnapshot(model.providerId, model.id, result.rateLimit);
+  while (
+    !result.ok &&
+    result.kind === 'bad_request' &&
+    reasoning !== null &&
+    (rejectsReasoning(result.message) || rejectsUnknownField(result.message)) &&
+    !firstToken.signal.aborted
+  ) {
+    const named = rejectsReasoning(result.message);
+    reasoning = named ? downgradeReasoning(model, reasoning) : null;
+    result = await send();
+    applySnapshot(model.providerId, model.id, result.rateLimit);
+    if (!named) {
+      if (result.ok) disableReasoning(model);
+      break;
+    }
+  }
 
   if (!result.ok) {
     stopFirstTokenClock();

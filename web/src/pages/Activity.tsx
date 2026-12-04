@@ -17,6 +17,7 @@ export function Activity({ rows }: { rows: ActivityRow[] }) {
   const [loading, setLoading] = useState(false);
   const [logContent, setLogContent] = useState(true);
   const [measureTtft, setMeasureTtft] = useState(true);
+  const [reduceReasoning, setReduceReasoning] = useState(true);
 
   useEffect(() => {
     api
@@ -26,6 +27,10 @@ export function Activity({ rows }: { rows: ActivityRow[] }) {
     api
       .measurementSettings()
       .then((settings) => setMeasureTtft(settings.measureTtft))
+      .catch(() => undefined);
+    api
+      .reasoningSettings()
+      .then((settings) => setReduceReasoning(settings.reduceReasoning))
       .catch(() => undefined);
   }, []);
 
@@ -72,6 +77,22 @@ export function Activity({ rows }: { rows: ActivityRow[] }) {
               style={{ display: 'none' }}
             />
             Medir TTFT siempre
+          </label>
+          <label
+            className={`check ${reduceReasoning ? 'on' : ''}`}
+            title="Pide a los modelos que no razonen, o que razonen poco, cuando lo admiten. Responden antes y gastan menos tokens. Si tu cliente fija el razonamiento, se respeta el suyo."
+          >
+            <input
+              type="checkbox"
+              checked={reduceReasoning}
+              onChange={(event) => {
+                const next = event.target.checked;
+                setReduceReasoning(next);
+                void api.setReasoning(next);
+              }}
+              style={{ display: 'none' }}
+            />
+            Razonamiento mínimo
           </label>
           <label className={`check ${logContent ? 'on' : ''}`} title="Prompts y respuestas quedan guardados en la base de datos local">
             <input

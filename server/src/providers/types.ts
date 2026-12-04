@@ -193,6 +193,7 @@ export interface Provider {
   /** Multiplica el castigo tras un 429. 1 salvo donde reintentar salga caro. */
   rateLimitPenaltyFactor: number;
   autoBudget: number | null;
+  reasoningStyle: 'effort' | 'object';
 
   /** Ajustes del cuerpo antes de enviarlo (quirks del proveedor). */
   prepareBody?(body: Record<string, unknown>): Record<string, unknown>;

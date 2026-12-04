@@ -937,6 +937,109 @@ y comillas "así" `.repeat(40),
     assert.equal(calls.filter((call) => call.providerId === 'groq').length, 1);
   });
 
+  describe('reserva de tokens y razonamiento', () => {
+    const largo = 'palabra '.repeat(1300);
+
+    it('reserva lo que el modelo suele responder, no el máximo que pide el cliente', async () => {
+      saveProviderKey('groq', 'gsk', { rpm: 30, tpm: 8000, rpd: null, tpd: null });
+      replaceModels('groq', [model('groq', 'qwen', 90)]);
+      seedProvider('nvidia', 'respaldo', 40, 30);
+      responders.groq = (body) =>
+        new Response(
+          JSON.stringify({
+            id: 'x',
+            object: 'chat.completion',
+            model: body.model,
+            choices: [{ index: 0, message: { role: 'assistant', content: 'hola' }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 2973, completion_tokens: 281 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+
+      const key = seedKey('calidad');
+      for (let i = 0; i < 2; i += 1) {
+        const response = await chat(app, key, { messages: [{ role: 'user', content: largo }], max_tokens: 4000 });
+        assert.equal(response.headers['x-freerouter-model'], 'groq/qwen');
+      }
+      assert.equal(calls.filter((call) => call.providerId === 'nvidia').length, 0);
+    });
+
+    it('pide no razonar y, si el modelo no lo admite, baja a razonamiento bajo y lo recuerda', async () => {
+      seedProvider('groq', 'gpt-oss', 90, 30);
+      const efforts: unknown[] = [];
+      responders.groq = (body) => {
+        efforts.push(body.reasoning_effort);
+        return body.reasoning_effort === 'none'
+          ? status(400, 'reasoning_effort must be one of low, medium, high')
+          : jsonOk(body);
+      };
+
+      const key = seedKey('calidad');
+      assert.equal((await chat(app, key)).statusCode, 200);
+      assert.equal((await chat(app, key)).statusCode, 200);
+
+      assert.deepEqual(efforts, ['none', 'low', 'low']);
+      assert.equal(listModels().find((m) => m.id === 'gpt-oss')?.reasoningMode, 'low');
+    });
+
+    it('un 400 genérico con razonamiento se reintenta sin él y, si funciona, se deja de pedir', async () => {
+      seedProvider('groq', 'estricto', 90, 30);
+      const efforts: unknown[] = [];
+      responders.groq = (body) => {
+        efforts.push(body.reasoning_effort);
+        return body.reasoning_effort !== undefined ? status(400, 'Unrecognized request argument') : jsonOk(body);
+      };
+
+      const key = seedKey('calidad');
+      assert.equal((await chat(app, key)).statusCode, 200);
+      assert.equal((await chat(app, key)).statusCode, 200);
+
+      assert.deepEqual(efforts, ['none', undefined, undefined]);
+      assert.equal(listModels().find((m) => m.id === 'estricto')?.reasoningMode, 'off');
+    });
+
+    it('si el cliente fija el razonamiento, se respeta el suyo', async () => {
+      seedProvider('groq', 'g', 90, 30);
+      const bodies: Array<Record<string, unknown>> = [];
+      responders.groq = (body) => {
+        bodies.push(body);
+        return jsonOk(body);
+      };
+
+      await chat(app, seedKey('calidad'), { reasoning_effort: 'high' });
+
+      assert.equal(bodies[0]?.reasoning_effort, 'high');
+    });
+
+    it('con el ajuste apagado no se toca el razonamiento', async () => {
+      setSetting('reduce_reasoning', 'false');
+      seedProvider('groq', 'g', 90, 30);
+      const bodies: Array<Record<string, unknown>> = [];
+      responders.groq = (body) => {
+        bodies.push(body);
+        return jsonOk(body);
+      };
+
+      await chat(app, seedKey('calidad'));
+
+      assert.equal('reasoning_effort' in bodies[0]!, false);
+    });
+
+    it('en OpenRouter y Kilo se usa su formato de razonamiento', async () => {
+      seedProvider('openrouter', 'm:free', 90, 30);
+      const bodies: Array<Record<string, unknown>> = [];
+      responders.openrouter = (body) => {
+        bodies.push(body);
+        return jsonOk(body);
+      };
+
+      await chat(app, seedKey('calidad'));
+
+      assert.deepEqual(bodies[0]?.reasoning, { effort: 'none' });
+      assert.equal('reasoning_effort' in bodies[0]!, false);
+    });
+  });
+
   describe('ejecución con plazo del primer token y petición en paralelo', () => {
     const original = { ...executionTiming };
     afterEach(() => Object.assign(executionTiming, original));

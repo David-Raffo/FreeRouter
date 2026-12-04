@@ -11,7 +11,7 @@ import { allHealth, isQuarantined, type HealthState } from './health.js';
 import { checkQuota } from './quota.js';
 import { scoreCandidates, type Candidate, type ScoredCandidate, type SpeedPrior } from './score.js';
 import { listModels, type Profile, type StoredModel } from '../store.js';
-import type { TokenEstimate } from './tokens.js';
+import { reservationTokens, type TokenEstimate } from './tokens.js';
 
 /** Cuántos modelos se intentan como máximo antes de rendirse. */
 export const MAX_ATTEMPTS = 4;
@@ -101,7 +101,7 @@ function rejectionFor(
     return `en cuarentena (${health.lastError ?? 'fallos consecutivos'})`;
   }
 
-  const quota = checkQuota(model.providerId, model.id, input.estimate.total);
+  const quota = checkQuota(model.providerId, model.id, reservationTokens(input.estimate, health?.completionTokens ?? null));
   if (!quota.ok) return quota.reason ?? 'sin cuota';
 
   return null;
@@ -188,6 +188,7 @@ function emptyHealth(model: StoredModel): HealthState {
     samples: 0,
     successRate: null,
     prefillMsPerKtok: null,
+    completionTokens: null,
   };
 }
 

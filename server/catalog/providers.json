@@ -284,7 +284,8 @@
       ],
       "defaultContext": 8192,
       "verifiedOn": "2026-09-04",
-      "warning": "Algunos proveedores de los modelos :free de OpenRouter registran prompts y respuestas y pueden usarlos para entrenar. No lo uses para nada sensible."
+      "warning": "Algunos proveedores de los modelos :free de OpenRouter registran prompts y respuestas y pueden usarlos para entrenar. No lo uses para nada sensible.",
+      "reasoningStyle": "object"
     },
     {
       "id": "pollinations",
@@ -429,7 +430,8 @@
       "keyOptional": true,
       "defaultContext": 32768,
       "warning": "Algunos modelos gratuitos de Kilo, y el alias kilo-auto/free, pueden pasar por proveedores que registran prompts y respuestas; los de NVIDIA son de uso de prueba. No lo uses para nada sensible.",
-      "autoBudget": 60
+      "autoBudget": 60,
+      "reasoningStyle": "object"
     },
     {
       "id": "runcrate",

@@ -56,6 +56,11 @@ class MinuteWindow {
     return this.samples.reduce((sum, sample) => sum + sample.tokens, 0);
   }
 
+  tokensSince(since: number, now = Date.now()): number {
+    this.trim(now);
+    return this.samples.filter((sample) => sample.at > since).reduce((sum, sample) => sum + sample.tokens, 0);
+  }
+
   /** Milisegundos hasta que la muestra más antigua salga de la ventana. */
   msUntilSlot(now = Date.now()): number {
     this.trim(now);
@@ -69,6 +74,7 @@ const windows = new Map<string, MinuteWindow>();
 const learned = new Map<string, Partial<QuotaLimits>>();
 /** Cuarentenas por 429, con el instante en el que expiran. */
 const cooldowns = new Map<string, number>();
+const reportedTokens = new Map<string, { remaining: number; at: number; until: number }>();
 
 /**
  * Cuántos 429 seguidos lleva cada modelo. Se borra en cuanto uno responde bien.
@@ -141,7 +147,7 @@ export function checkQuota(providerId: ProviderId, modelId: string, estimatedTok
   if (limits.rpm !== null && window.requests(now) >= limits.rpm) {
     return { ok: false, reason: `límite por minuto alcanzado (${limits.rpm} rpm)`, retryInMs: window.msUntilSlot(now) };
   }
-  if (limits.tpm !== null && window.tokens(now) + estimatedTokens > limits.tpm) {
+  if (limits.tpm !== null && tokensUsed(key, limits.tpm, window, now) + estimatedTokens > limits.tpm) {
     return { ok: false, reason: `límite de tokens por minuto alcanzado (${limits.tpm} tpm)`, retryInMs: window.msUntilSlot(now) };
   }
 
@@ -154,6 +160,12 @@ export function checkQuota(providerId: ProviderId, modelId: string, estimatedTok
   }
 
   return { ok: true };
+}
+
+function tokensUsed(key: string, tpm: number, window: MinuteWindow, now: number): number {
+  const reported = reportedTokens.get(key);
+  if (!reported || reported.until <= now) return window.tokens(now);
+  return Math.max(0, tpm - reported.remaining) + window.tokensSince(reported.at, now);
 }
 
 function dailyUsageFor(providerId: ProviderId, modelId: string): { requests: number; tokens: number } {
@@ -195,6 +207,14 @@ export function applySnapshot(providerId: ProviderId, modelId: string, snapshot:
     else if (snapshot.requestWindow === 'minute') update.rpm = snapshot.limitRequests;
   }
   if (snapshot.limitTokens !== null) update.tpm = snapshot.limitTokens;
+  if (snapshot.remainingTokens !== null) {
+    const now = Date.now();
+    reportedTokens.set(key, {
+      remaining: snapshot.remainingTokens,
+      at: now,
+      until: now + Math.min(snapshot.resetTokensMs ?? MINUTE_MS, MINUTE_MS),
+    });
+  }
   learned.set(key, update);
 
   // Si el proveedor dice que quedan menos peticiones de las que creemos haber gastado,
@@ -284,6 +304,7 @@ export function quotaStatus(providerId: ProviderId, modelId: string): QuotaStatu
 /** Solo para tests. */
 export function resetQuotaState(): void {
   windows.clear();
+  reportedTokens.clear();
   learned.clear();
   cooldowns.clear();
   rateLimitStreaks.clear();

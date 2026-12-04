@@ -8,6 +8,7 @@ import { after, afterEach, beforeEach, describe, it } from 'node:test';
 import { closeDb, useInMemoryDb } from '../src/db.js';
 import { PROFILE_WEIGHTS, scoreCandidates, type Candidate } from '../src/routing/score.js';
 import {
+  applySnapshot,
   checkQuota,
   clearRateLimitStreak,
   penalize,
@@ -24,7 +25,7 @@ import { buildProvider } from '../src/providers/generic.js';
 import type { ProviderDescriptor } from '../src/providers/descriptor.js';
 import { computeTps } from '../src/routing/execute.js';
 import { explainNoCandidates, requiredCapabilities, route } from '../src/routing/select.js';
-import { estimateTokens, requestUsesTools } from '../src/routing/tokens.js';
+import { estimateTokens, requestUsesTools, reservationTokens } from '../src/routing/tokens.js';
 import { recordFailure, recordSuccess, healthOf, isQuarantined } from '../src/routing/health.js';
 import type { HealthState } from '../src/routing/health.js';
 import type { StoredModel } from '../src/store.js';
@@ -1089,5 +1090,45 @@ describe('sondeo y presupuesto de peticiones automáticas', () => {
 
     assert.equal(canSpendAutomatic('openrouter'), false);
     assert.deepEqual(pickProbeTargets(), []);
+  });
+});
+
+describe('tokens por minuto según el proveedor', () => {
+  it('si el proveedor dice que le queda cuota, manda su cifra sobre la nuestra', () => {
+    saveProviderKey('groq', 'gsk', { rpm: 100, tpm: 8000, rpd: null, tpd: null });
+    reserve('groq', 'm', 6000);
+    assert.equal(checkQuota('groq', 'm', 5000).ok, false);
+
+    applySnapshot('groq', 'm', {
+      limitRequests: null,
+      remainingRequests: null,
+      resetRequestsMs: null,
+      limitTokens: 8000,
+      remainingTokens: 7000,
+      resetTokensMs: 30_000,
+      requestWindow: 'day',
+    });
+    assert.equal(checkQuota('groq', 'm', 5000).ok, true);
+  });
+
+  it('y también cuando dice que queda menos de lo que creemos', () => {
+    saveProviderKey('groq', 'gsk', { rpm: 100, tpm: 8000, rpd: null, tpd: null });
+    applySnapshot('groq', 'm', {
+      limitRequests: null,
+      remainingRequests: null,
+      resetRequestsMs: null,
+      limitTokens: 8000,
+      remainingTokens: 1000,
+      resetTokensMs: 30_000,
+      requestWindow: 'day',
+    });
+    assert.equal(checkQuota('groq', 'm', 2000).ok, false);
+  });
+
+  it('la reserva usa lo que suele responder el modelo, con el máximo como tope', () => {
+    const estimate = { prompt: 3000, total: 7000, hasImages: false, hasAudio: false };
+    assert.equal(reservationTokens(estimate, null), 3000 + 750);
+    assert.equal(reservationTokens(estimate, 280), 3000 + 350);
+    assert.equal(reservationTokens(estimate, 9000), 7000);
   });
 });
